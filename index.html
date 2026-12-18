@@ -151,6 +151,14 @@ table.chart{border-collapse:collapse;width:100%;font-size:.85rem}
 #infoBody ul{padding-left:1.2em;margin:0}#infoBody li{margin-bottom:6px}
 #infoBody .warnbox{border:3px solid var(--warn);border-radius:16px;padding:12px 16px}
 #infoBody a{color:var(--blue)}
+#tour{position:fixed;left:10px;right:10px;bottom:100px;z-index:30;max-width:620px;margin:0 auto;background:var(--bg);color:var(--ink);border:4px solid var(--band);border-radius:22px;padding:18px;box-shadow:0 10px 40px rgb(0 0 0/.35);display:none;max-height:calc(100vh - 130px);overflow:auto}
+#tour.open{display:block}
+#tour h2{margin:0 0 8px;font-size:1.35rem}
+#tour p{margin:0 0 12px;font-size:1.05rem}
+#tour .dots{font-size:.85rem;color:var(--soft);margin-bottom:6px}
+#tourShade{position:fixed;inset:0;background:rgb(0 0 0/.35);z-index:25;display:none}
+#tourShade.open{display:block}
+.spot{position:relative;z-index:26;outline:5px solid var(--sun)!important;outline-offset:4px;border-radius:14px;background:var(--bg)}
 footer{font-size:.8rem;color:var(--soft);margin-top:34px}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
 @media print{nav,.noprint,#size,#who,#banner,#toast,footer,header{display:none}body{padding:0;background:#fff;color:#000}.chart th,.chart td{border-color:#444}.cb{border-color:#000}}
@@ -220,6 +228,7 @@ footer{font-size:.8rem;color:var(--soft);margin-top:34px}
     <div class="scroll" id="chartBox"></div>
   </section>
 
+  <p class="noprint" style="margin-top:30px"><button class="btn ghost" id="tourOpen" type="button">Show me how to use this app</button></p>
   <footer>Always follow the directions from your doctor or pharmacist. This page is a reminder helper, not medical advice.</footer>
 </main>
 
@@ -271,6 +280,14 @@ footer{font-size:.8rem;color:var(--soft);margin-top:34px}
 <div id="info" role="dialog" aria-modal="true" aria-labelledby="infoTitle">
   <div class="sheettop"><h2 id="infoTitle">Side effects</h2><button class="btn small" type="button" id="infoClose">Close</button></div>
   <div id="infoBody" class="wrap"></div>
+</div>
+
+<div id="tourShade"></div>
+<div id="tour" role="dialog" aria-modal="false" aria-labelledby="tourTitle">
+  <div class="dots" id="tourDots"></div>
+  <h2 id="tourTitle"></h2>
+  <div id="tourBody"></div>
+  <div class="row" style="margin-top:6px"><button class="btn" id="tourNext" type="button">Next</button><button class="btn ghost" id="tourBack" type="button">Back</button><button class="btn ghost small" id="tourSkip" type="button">Close the guide</button></div>
 </div>
 
 <div id="ask" role="alertdialog" aria-modal="true" aria-labelledby="askText">
@@ -386,7 +403,7 @@ function renderToday(){
     <div>${st==='done'?`<div class="tick">${CHECK}Taken ${esc(clock(tk.at))}</div><button class="btn ghost small" style="margin-top:6px" data-undo="${esc(s.key)}">Undo</button>`:`<button class="btn" data-take="${esc(s.key)}">Mark as taken</button>`}</div></div>`}
   $('slots').innerHTML=html;
 }
-let busy=false,toastT=null,lastKey=null;
+let busy=false,toastT=null,lastKey=null,toured=false;
 async function mark(key,take){const m=meds.find(x=>x.id===key.split('@')[0]);
   if(take)day.taken[key]={at:Date.now()};else if(local)day.taken[key]={at:Date.now(),off:true};else delete day.taken[key];await putDay();
   if(m&&typeof m.quantity==='number'){const q=Math.max(0,m.quantity+(take?-1:1)*(m.perDose||1));await putMed({...m,quantity:q})}
@@ -745,6 +762,38 @@ $('calAdd').onclick=async()=>{const msg=$('calMsg');
     msg.textContent='Open the file and choose Add All, or Add to calendar. If you added reminders before, delete the old ones first so you don’t get two.';renderCal()}
   catch(e){msg.textContent='The reminders could not be saved. Please try again.'}};
 
+/* ---------- guided walkthrough ---------- */
+const TOUR_DONE='medhelper-tour-done';
+const STEPS=[
+ {v:'today',t:'Welcome',b:()=>`<p>This app shows which medicines to take and when, and lets you tick them off.</p><p>This short guide takes about two minutes. You can open it again any time from the bottom of the Today screen.</p>`},
+ {v:'today',t:'Who is it for?',el:'#who',b:()=>`<p>Each person and pet gets their own list. Type the names here. Choose Pet for animals.</p>${sortedProfiles().map(p=>`<div class="prof"><input aria-label="Name" data-tn="${esc(p.id)}" value="${esc(p.name)}"><select aria-label="Person or pet" data-tk="${esc(p.id)}"><option value="person"${p.kind!=='pet'?' selected':''}>Person</option><option value="pet"${p.kind==='pet'?' selected':''}>Pet</option></select></div>`).join('')}<p style="font-size:.9rem">You can add or remove people and pets later under My medicines.</p>`},
+ {v:'today',t:'Switching between people',el:'#who',b:()=>`<p>Tap a name at the top to see that person’s or pet’s medicines. The whole screen changes colour, so it’s easy to see whose list is open.</p>`},
+ {v:'medicines',t:'Adding a medicine',el:'.add',b:()=>`<p><strong>Take a photo of the label</strong> and the details are filled in for you. Yellow boxes mean “please check this”. Compare them with the bottle, then press the green <strong>Save medicine</strong> button.</p><p>Or tap <strong>Type it in myself</strong>.</p>`},
+ {v:'medicines',t:'Choosing times',b:()=>`<p>In the form, tap <strong>Morning</strong>, <strong>Midday</strong>, <strong>Evening</strong> or <strong>Bedtime</strong>. You can tap more than one. Use “Another time” for anything else.</p><p>To change or remove a medicine later, tap <strong>Change</strong> next to it.</p>`},
+ {v:'today',t:'Taking your medicines',el:'#nextBox',b:()=>`<p>The yellow box shows what to take now. After you take it, press <strong>I took it</strong>.</p><p>Pressed it by mistake? Tap <strong>Undo</strong> on the black message at the bottom.</p>`},
+ {v:'today',t:'The rest of the day',el:'#slots',b:()=>`<p>Below, the day is split into Morning, Afternoon, Evening and Bedtime. A green tick shows what you’ve already taken.</p>`},
+ {v:'today',t:'Bigger text',el:'#size',b:()=>`<p>Tap <strong>Text size</strong> at the top to make everything larger. Tap it again to go back.</p>`},
+ {v:'medicines',t:'Side effects and reminders',el:'#calAdd',b:()=>`<p>Under My medicines you can see each medicine’s <strong>Side effects</strong>, check all medicines together, and add <strong>reminders to your calendar</strong>.</p>`},
+ {v:'chart',t:'Paper chart',el:'#saveChart',b:()=>`<p>The <strong>Print chart</strong> button at the bottom makes a weekly checklist for the fridge.</p>`},
+ {v:'today',t:'You’re all set',b:()=>`<p>Use the three big buttons at the bottom to move around: <strong>Today</strong>, <strong>My medicines</strong> and <strong>Print chart</strong>.</p><p>${FREE?'Your list is saved on this phone. Under My medicines, use <strong>Save a backup</strong> now and then to keep a copy.':'Your list is saved and shows the same on all your devices.'}</p>`}];
+let ti=0,spotEl=null;
+function tourShow(){const st=STEPS[ti];if(location.hash.slice(1)!==st.v){location.hash=st.v}
+  setTimeout(()=>{spotEl?.classList.remove('spot');spotEl=st.el?document.querySelector(st.el):null;
+    if(spotEl&&(spotEl.hidden||!spotEl.offsetParent))spotEl=null;
+    if(spotEl){spotEl.classList.add('spot');spotEl.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})}else scrollTo(0,0);
+    $('tourDots').textContent=`Step ${ti+1} of ${STEPS.length}`;$('tourTitle').textContent=st.t;$('tourBody').innerHTML=st.b();
+    $('tourBack').hidden=ti===0;$('tourNext').textContent=ti===STEPS.length-1?'Finish':'Next';
+    $('tour').classList.add('open');$('tourShade').classList.add('open');$('tourNext').focus({preventScroll:true})},60)}
+function tourEnd(){$('tour').classList.remove('open');$('tourShade').classList.remove('open');spotEl?.classList.remove('spot');spotEl=null;try{localStorage.setItem(TOUR_DONE,'1')}catch(e){}location.hash='today'}
+$('tourNext').onclick=()=>{if(ti<STEPS.length-1){ti++;tourShow()}else tourEnd()};
+$('tourBack').onclick=()=>{if(ti>0){ti--;tourShow()}};
+$('tourSkip').onclick=tourEnd;
+$('tourOpen').onclick=()=>{ti=0;tourShow()};
+$('tourBody').addEventListener('change',async e=>{const id=e.target.dataset.tn||e.target.dataset.tk;const p=profiles.find(x=>x.id===id);if(!p)return;
+  const q={...p};if(e.target.dataset.tn){const v=e.target.value.trim();if(!v)return;q.name=v}else q.kind=e.target.value;
+  try{await putProf(q)}catch(err){toast('That name did not save. You can change it later under My medicines.')}});
+function maybeTour(){let done=false;try{done=localStorage.getItem(TOUR_DONE)==='1'}catch(e){}if(!done&&!meds.length){ti=0;tourShow()}}
+
 /* ---------- saving files ---------- */
 async function saveFile(filename,data,type){const dl=FREE?null:await window.claude?.use?.('downloads').catch(()=>null);
   if(dl){await dl.save({filename,data});return}
@@ -808,10 +857,10 @@ if(FREE){$('keyBox').hidden=false;renderKey();initSync();$('saveChart').textCont
       try{navigator.storage?.persist?.()}catch(e){}
       if(!localStorage.getItem(LS)){profiles=[['p-him','Him','person'],['p-her','Her','person'],['p-dog1','Dog 1','pet'],['p-dog2','Dog 2','pet']].map(([id,name,kind],i)=>({id,name,kind,colour:i,order:i}));saveLocal()}}
     else banner('Saving on this device only. Sign in to share the list between your phone, tablet and computer.',true);
-    loadLocal();render();return}
+    loadLocal();render();setTimeout(maybeTour,300);return}
   db.collection('profiles').onSnapshot(s=>{profiles=s.docs.map(d=>({id:d.id,...d.data()}));render()},()=>{});
   db.collection('meds').onSnapshot(s=>{clearTimeout(timer);if(!s.metadata.fromCache)banner('');
-      meds=s.docs.map(d=>({id:d.id,...d.data()}));render()},
+      meds=s.docs.map(d=>({id:d.id,...d.data()}));render();if(!s.metadata.fromCache&&!toured){toured=true;setTimeout(maybeTour,300)}},
     ()=>{clearTimeout(timer);banner('Your medicine list could not be loaded. Please reopen the page later.',true)});
   subDay();
 })();
