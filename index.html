@@ -192,6 +192,12 @@ footer{font-size:.8rem;color:var(--soft);margin-top:34px}
     <div id="calNote"></div>
     <button class="btn" id="calAdd" type="button" style="width:100%;min-height:68px">Add reminders to my calendar</button>
     <p id="calMsg" style="font-size:.9rem"></p>
+    <section id="syncBox" hidden>
+    <h2 style="margin-top:34px">Keep devices in step (optional)</h2>
+    <p style="font-size:.9rem;margin-top:-4px">Saves a copy to your own Google Drive so your phone, tablet and computer show the same list and ticks. Sign in with the same Google account on each device. Only this app can see the copy.</p>
+    <div class="row"><button class="btn" id="syncGo" type="button">Connect Google Drive</button><button class="btn ghost" id="syncOff" type="button" hidden>Stop syncing</button></div>
+    <p id="syncState" style="font-size:.9rem"></p>
+    </section>
     <section id="keyBox" hidden>
     <h2 style="margin-top:34px">Better photo reading (optional)</h2>
     <p style="font-size:.9rem;margin-top:-4px">Photos are read on this device for free. For more accurate reading, paste a Claude key from <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>. Each photo costs a few cents, paid by whoever owns the key. The key stays on this device and is not included in backups.</p>
@@ -315,16 +321,17 @@ setInterval(tick,30000);
 
 /* ---------- storage: shared db, or this device only ---------- */
 function loadLocal(){try{const s=JSON.parse(localStorage.getItem(LS)||'{}');meds=s.meds||[];profiles=s.profiles||[];day=(s.days||{})[today]||{taken:{}}}catch(e){}}
-function saveLocal(){try{const s=JSON.parse(localStorage.getItem(LS)||'{}');s.meds=meds;s.profiles=profiles;s.days=s.days||{};s.days[today]=day;localStorage.setItem(LS,JSON.stringify(s))}catch(e){}}
+function saveLocal(){try{const s=JSON.parse(localStorage.getItem(LS)||'{}');s.meds=meds;s.profiles=profiles;s.days=s.days||{};s.days[today]=day;localStorage.setItem(LS,JSON.stringify(s))}catch(e){}syncSoon()}
+function markGone(id){try{const s=JSON.parse(localStorage.getItem(LS)||'{}');s.deleted=s.deleted||{};s.deleted[id]=Date.now();localStorage.setItem(LS,JSON.stringify(s))}catch(e){}}
 function banner(html,warn){$('banner').innerHTML=html?`<p class="note${warn?' warn':''}">${html}</p>`:''}
 let unDay=null;
 function subDay(){if(local){loadLocal();render();return}
   unDay&&unDay();
   unDay=db.doc('days/'+today).onSnapshot(s=>{day=s.exists?structuredClone(s.data()):{taken:{}};day.taken=day.taken||{};render()},()=>banner('Could not load today’s ticks. Please reopen the page later.',true))}
 async function putMed(m){const {id,...body}=m;
-  if(local){const i=meds.findIndex(x=>x.id===id);i<0?meds.push(m):meds[i]=m;saveLocal();render();return}
+  if(local){m={...m,updatedAt:Date.now()};const i=meds.findIndex(x=>x.id===id);i<0?meds.push(m):meds[i]=m;saveLocal();render();return}
   await db.doc('meds/'+id).set(body)}
-async function dropMed(id){if(local){meds=meds.filter(m=>m.id!==id);saveLocal();render();return}await db.doc('meds/'+id).delete()}
+async function dropMed(id){if(local){meds=meds.filter(m=>m.id!==id);markGone(id);saveLocal();render();return}await db.doc('meds/'+id).delete()}
 async function putDay(){if(local){saveLocal();render();return}await db.doc('days/'+today).set({date:today,taken:day.taken})}
 
 /* ---------- profiles ---------- */
@@ -343,13 +350,13 @@ function renderWho(){const w=who(),list=sortedProfiles();
   $('who').innerHTML=list.map(p=>`<button type="button" data-who="${esc(p.id)}" aria-pressed="${p.id===w.id}" style="--band:${PCOL[p.colour%PCOL.length]}">${p.kind==='pet'?PAW:PERSON}${esc(p.name)}</button>`).join('');
   const pl=$('profList');if(pl&&!pl.contains(document.activeElement))pl.innerHTML=list.map(p=>`<div class="prof"><input aria-label="Name" data-pn="${esc(p.id)}" value="${esc(p.name)}"><select aria-label="Person or pet" data-pk="${esc(p.id)}"><option value="person"${p.kind!=='pet'?' selected':''}>Person</option><option value="pet"${p.kind==='pet'?' selected':''}>Pet</option></select><button class="btn ghost small" type="button" data-pdel="${esc(p.id)}">Remove</button></div>`).join('')}
 $('who').onclick=e=>{const b=e.target.closest('[data-who]');if(!b)return;cur=b.dataset.who;try{localStorage.setItem('medhelper-who',cur)}catch(err){}render();toast('Now showing medicines for '+who().name+'.')};
-async function putProf(p){const {id,...body}=p;if(local){const i=profiles.findIndex(x=>x.id===id);i<0?profiles.push(p):profiles[i]=p;saveLocal();render();return}await db.doc('profiles/'+id).set(body)}
+async function putProf(p){const {id,...body}=p;if(local){p={...p,updatedAt:Date.now()};const i=profiles.findIndex(x=>x.id===id);i<0?profiles.push(p):profiles[i]=p;saveLocal();render();return}await db.doc('profiles/'+id).set(body)}
 $('profList').addEventListener('change',async e=>{const id=e.target.dataset.pn||e.target.dataset.pk;const p=profiles.find(x=>x.id===id);if(!p)return;
   const q={...p};if(e.target.dataset.pn){const v=e.target.value.trim();if(!v)return;q.name=v}else q.kind=e.target.value;
   try{await putProf(q);toast('Saved.')}catch(err){banner('That did not save. Please try again.',true)}});
 $('profList').addEventListener('click',async e=>{const b=e.target.closest('[data-pdel]');if(!b)return;const p=profiles.find(x=>x.id===b.dataset.pdel);
   if(meds.some(m=>ownerOf(m)===p.id)){toast(`${p.name} still has medicines. Remove those first.`);return}
-  try{if(local){profiles=profiles.filter(x=>x.id!==p.id);saveLocal();render()}else await db.doc('profiles/'+p.id).delete();toast(`Removed ${p.name}.`)}catch(err){banner('That did not remove. Please try again.',true)}});
+  try{if(local){profiles=profiles.filter(x=>x.id!==p.id);markGone(p.id);saveLocal();render()}else await db.doc('profiles/'+p.id).delete();toast(`Removed ${p.name}.`)}catch(err){banner('That did not remove. Please try again.',true)}});
 $('addProf').onclick=async()=>{const n=profiles.length;const p={id:'p'+Date.now().toString(36),name:'New person',kind:'person',colour:n%PCOL.length,order:n};
   try{await putProf(p);setTimeout(()=>{const i=document.querySelector(`[data-pn="${p.id}"]`);i?.focus();i?.select()},300)}catch(err){banner('That did not save. Please try again.',true)}};
 
@@ -360,27 +367,28 @@ const ICON={sun:'<svg viewBox="0 0 34 34" fill="none" stroke="#e0a400" stroke-wi
  moon:'<svg viewBox="0 0 34 34"><path d="M24 23A11 11 0 0 1 14 6a12 12 0 1 0 15 15 11 11 0 0 1-5 2z" fill="#8aa6ff" stroke="#1f45c9" stroke-width="2.5" stroke-linejoin="round"/></svg>'};
 const CHECK='<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="16" cy="16" r="13"/><path d="M10 16.5l4 4 8-9"/></svg>';
 function slotsToday(){const out=[];myMeds().filter(m=>m.active!==false).forEach(m=>(m.times||[]).forEach(t=>out.push({m,t,key:m.id+'@'+t})));return out.sort((a,b)=>a.t.localeCompare(b.t)||a.m.name.localeCompare(b.m.name))}
-function stateOf(s,now){if(day.taken[s.key])return'done';const d=mins(s.t)-now;if(d<=30&&d>=-180)return'due';if(d<-180)return'late';return'later'}
+const isT=k=>{const t=day.taken[k];return t&&!t.off?t:null};
+function stateOf(s,now){if(isT(s.key))return'done';const d=mins(s.t)-now;if(d<=30&&d>=-180)return'due';if(d<-180)return'late';return'later'}
 function howTo(m){return[m.amount,m.strength,m.food].filter(Boolean).join(' · ')}
 function periodOf(t){const x=mins(t);let p=PERIODS[0];for(const q of PERIODS)if(x>=q[1])p=q;return p}
 function renderToday(){
   const now=new Date().getHours()*60+new Date().getMinutes(),list=slotsToday();
   if(!list.length){$('nextBox').innerHTML='';$('slots').innerHTML=`<div class="empty"><p style="font-size:1.15rem">No medicines yet.</p><a class="btn" href="#medicines">Add a medicine</a></div>`;return}
   const due=list.filter(s=>stateOf(s,now)==='due'),next=due[0]||list.find(s=>stateOf(s,now)==='later');
-  const left=list.filter(s=>!day.taken[s.key]).length;
+  const left=list.filter(s=>!isT(s.key)).length;
   $('nextBox').innerHTML=next?`<div class="next">${''}<div class="lead">${due.length?(due.length>1?`Take now · ${due.length} medicines`:'Take now'):'Next at '+esc(fmtTime(next.t))}</div>${pill(next.m)}<div><div class="nm">${esc(next.m.name)}</div><div class="how">${esc(howTo(next.m))}</div></div>${due.length?`<button class="btn big" data-take="${esc(next.key)}">I took it</button>`:''}</div>`
     :left?`<div class="next"><div class="lead">Some doses today are not marked yet</div><div style="grid-column:1/-1" class="how">Look below for anything you still need to take.</div></div>`
     :`<div class="next done"><div class="lead tick">${CHECK} All done for today</div><div style="grid-column:1/-1" class="how">Every dose today is marked as taken.</div></div>`;
   let html='',cur='';
   for(const s of list){const p=periodOf(s.t);if(p[0]!==cur){cur=p[0];html+=`<div class="period">${ICON[p[2]]}${p[0]}</div>`}
-    const st=stateOf(s,now),tk=day.taken[s.key];
+    const st=stateOf(s,now),tk=isT(s.key);
     html+=`<div class="slot ${st}">${pill(s.m)}<div><div class="t">${esc(fmtTime(s.t))}</div><div class="n">${esc(s.m.name)}</div><div class="h">${esc(howTo(s.m))}</div>${st==='late'?`<div class="status miss">Not marked yet</div>`:''}</div>
     <div>${st==='done'?`<div class="tick">${CHECK}Taken ${esc(clock(tk.at))}</div><button class="btn ghost small" style="margin-top:6px" data-undo="${esc(s.key)}">Undo</button>`:`<button class="btn" data-take="${esc(s.key)}">Mark as taken</button>`}</div></div>`}
   $('slots').innerHTML=html;
 }
 let busy=false,toastT=null,lastKey=null;
 async function mark(key,take){const m=meds.find(x=>x.id===key.split('@')[0]);
-  if(take)day.taken[key]={at:Date.now()};else delete day.taken[key];await putDay();
+  if(take)day.taken[key]={at:Date.now()};else if(local)day.taken[key]={at:Date.now(),off:true};else delete day.taken[key];await putDay();
   if(m&&typeof m.quantity==='number'){const q=Math.max(0,m.quantity+(take?-1:1)*(m.perDose||1));await putMed({...m,quantity:q})}
   return m}
 function toast(text,key){$('toastText').textContent=text;lastKey=key;$('toastUndo').hidden=!key;$('toast').classList.add('open');clearTimeout(toastT);toastT=setTimeout(()=>$('toast').classList.remove('open'),8000)}
@@ -599,6 +607,45 @@ $('keySave').onclick=()=>{const v=$('keyIn').value.trim();if(!/^sk-ant-/.test(v)
   try{localStorage.setItem(KEY,v)}catch(e){}$('keyIn').value='';renderKey();toast('Claude key saved on this device.')};
 $('keyDel').onclick=()=>{try{localStorage.removeItem(KEY)}catch(e){}renderKey();toast('Claude key removed.')};
 
+/* ---------- free mode: optional sync through the person's own Google Drive ---------- */
+// To turn this on, create a Google OAuth client (Web) whose authorised JavaScript origin is this site, and paste its client ID here.
+const SYNC_CLIENT_ID='';
+const SYNC_ON='medhelper-sync-on',SYNC_FILE='medhelper-sync.json',GAPI='https://www.googleapis.com';
+let gTok=null,gExp=0,gClient=null,syncT=null,syncing=false;
+const syncWanted=()=>{try{return localStorage.getItem(SYNC_ON)==='1'}catch(e){return false}};
+function syncSay(t){const e=$('syncState');if(e)e.textContent=t}
+function renderSync(){$('syncGo').textContent=syncWanted()?'Sync now':'Connect Google Drive';$('syncOff').hidden=!syncWanted()}
+function initSync(){if(!SYNC_CLIENT_ID)return;$('syncBox').hidden=false;renderSync();
+  if(syncWanted())syncSay('Tap Sync now to bring in changes from your other devices.');
+  addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&gTok&&Date.now()<gExp)syncNow()})}
+async function gsiReady(){if(window.google?.accounts?.oauth2)return;await new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='https://accounts.google.com/gsi/client';sc.onload=res;sc.onerror=rej;document.head.append(sc)})}
+function getToken(prompt){return new Promise((res,rej)=>{gClient=gClient||google.accounts.oauth2.initTokenClient({client_id:SYNC_CLIENT_ID,scope:'https://www.googleapis.com/auth/drive.appdata',callback:()=>{}});
+  gClient.callback=r=>{if(r.error)return rej(r);gTok=r.access_token;gExp=Date.now()+(Number(r.expires_in||3600)-60)*1000;res()};
+  gClient.error_callback=rej;gClient.requestAccessToken({prompt})})}
+async function gFetch(url,opt={}){const r=await fetch(url,{...opt,headers:{...(opt.headers||{}),Authorization:'Bearer '+gTok}});if(r.status===401){gTok=null;throw new Error('auth')}if(!r.ok)throw new Error('drive '+r.status);return r}
+async function syncFileId(){const q=encodeURIComponent(`name='${SYNC_FILE}'`);const j=await (await gFetch(`${GAPI}/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)`)).json();return j.files?.[0]?.id||null}
+function mergeState(a,b){const del={...(a.deleted||{})};for(const[k,v]of Object.entries(b.deleted||{}))del[k]=Math.max(del[k]||0,v);
+  const list=(x,y)=>{const m=new Map();for(const it of[...(x||[]),...(y||[])]){if(!it||typeof it.id!=='string')continue;const o=m.get(it.id);if(!o||(it.updatedAt||0)>(o.updatedAt||0))m.set(it.id,it)}
+    return[...m.values()].filter(it=>!(del[it.id]>=(it.updatedAt||0)))};
+  const days={...(a.days||{})};for(const[d,v]of Object.entries(b.days||{})){const t={...(days[d]?.taken||{})};for(const[k,e]of Object.entries(v?.taken||{}))if(e&&(!t[k]||(e.at||0)>(t[k].at||0)))t[k]=e;days[d]={...(days[d]||{}),taken:t}}
+  return{meds:list(a.meds,b.meds),profiles:list(a.profiles,b.profiles),days,deleted:del}}
+async function syncNow(){if(syncing)return;syncing=true;syncSay('Syncing…');
+  try{if(!gTok||Date.now()>gExp){await gsiReady();await getToken(syncWanted()?'':'consent')}
+    try{localStorage.setItem(SYNC_ON,'1')}catch(e){}renderSync();
+    const id=await syncFileId();const mine=JSON.parse(localStorage.getItem(LS)||'{}');
+    const theirs=id?await (await gFetch(`${GAPI}/drive/v3/files/${id}?alt=media`)).json():{};
+    const merged=mergeState(mine,theirs);
+    const keep={...mine,...merged};localStorage.setItem(LS,JSON.stringify(keep));
+    const body=JSON.stringify({app:'medication-helper',version:1,savedAt:new Date().toISOString(),...merged});
+    const fid=id||(await (await gFetch(`${GAPI}/drive/v3/files?fields=id`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:SYNC_FILE,parents:['appDataFolder']})})).json()).id;
+    await gFetch(`${GAPI}/upload/drive/v3/files/${fid}?uploadType=media`,{method:'PATCH',headers:{'Content-Type':'application/json'},body});
+    loadLocal();render();syncSay('In step with Google Drive at '+clock(Date.now())+'.')}
+  catch(e){syncSay(e?.type==='popup_closed'||e?.error==='access_denied'?'Google Drive was not connected.':e?.message==='auth'?'Please tap Sync now to sign in to Google again.':'Could not reach Google Drive. Your list is still saved on this device.')}
+  finally{syncing=false}}
+function syncSoon(){if(!FREE||!SYNC_CLIENT_ID||!syncWanted()||!gTok||Date.now()>gExp)return;clearTimeout(syncT);syncT=setTimeout(syncNow,3000)}
+$('syncGo').onclick=syncNow;
+$('syncOff').onclick=()=>{try{localStorage.removeItem(SYNC_ON)}catch(e){}if(gTok&&window.google?.accounts?.oauth2)google.accounts.oauth2.revoke(gTok,()=>{});gTok=null;renderSync();syncSay('Syncing is off. Your list stays on this device.')};
+
 /* ---------- free mode: openFDA ---------- */
 const FDA='https://api.fda.gov/drug/label.json';
 const fdaCache=new Map();
@@ -735,7 +782,7 @@ function chartHTML(forPrint){const days=weekDays(),list=slotsToday();
   let cur='';
   return`<table class="chart"><thead><tr><th>Medicine</th>${days.map(d=>`<th>${esc(d.toLocaleDateString([], {weekday:'short'}))}<br>${esc(d.toLocaleDateString([], {month:'numeric',day:'numeric'}))}</th>`).join('')}</tr></thead><tbody>
   ${list.map(s=>{const p=periodOf(s.t)[0],head=p!==cur?(cur=p,`<tr><th colspan="8" style="text-align:left">${p}</th></tr>`):'';
-    return head+`<tr><td><strong>${esc(fmtTime(s.t))}</strong><br>${esc(s.m.name)}${s.m.amount?'<br><small>'+esc(s.m.amount)+'</small>':''}</td>${days.map((d,i)=>`<td><span class="cb${!forPrint&&i===0&&day.taken[s.key]?' x':''}"></span></td>`).join('')}</tr>`}).join('')}</tbody></table>`}
+    return head+`<tr><td><strong>${esc(fmtTime(s.t))}</strong><br>${esc(s.m.name)}${s.m.amount?'<br><small>'+esc(s.m.amount)+'</small>':''}</td>${days.map((d,i)=>`<td><span class="cb${!forPrint&&i===0&&isT(s.key)?' x':''}"></span></td>`).join('')}</tr>`}).join('')}</tbody></table>`}
 function renderChart(){$('chartBox').innerHTML=chartHTML(false)}
 $('saveChart').onclick=async()=>{const msg=$('chartMsg');msg.className='status';
   if(FREE){window.print();return}
@@ -749,7 +796,7 @@ function render(){renderWho();renderToday();renderMeds();renderChart();renderCal
 
 /* ---------- start ---------- */
 tick();show();
-if(FREE){$('keyBox').hidden=false;renderKey();$('saveChart').textContent='Print chart';document.querySelector('#v-chart p.noprint').textContent='Tick each box after you take the dose. Print a paper copy for the fridge.';
+if(FREE){$('keyBox').hidden=false;renderKey();initSync();$('saveChart').textContent='Print chart';document.querySelector('#v-chart p.noprint').textContent='Tick each box after you take the dose. Print a paper copy for the fridge.';
   if('serviceWorker' in navigator&&/^https:|^http:\/\/localhost/.test(location.href))navigator.serviceWorker.register('sw.js').catch(()=>{})}
 (async()=>{
   const c=window.claude;
