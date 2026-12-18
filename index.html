@@ -173,6 +173,7 @@ footer{font-size:.8rem;color:var(--soft);margin-top:34px}
     </div>
     <h2>My medicines</h2>
     <div id="sampleBox"></div>
+    <div id="allBox"></div>
     <div id="medList"></div>
 
     <h2 style="margin-top:34px">People and pets</h2>
@@ -368,7 +369,10 @@ function daysLeft(m){const per=(m.perDose||1)*((m.times||[]).length||1);return t
 function renderMeds(){
   const smp=myMeds().filter(m=>m.sample);
   $('sampleBox').innerHTML=smp.length?`<p class="note">${smp.length} sample medicine${smp.length>1?'s are':' is'} here so you can see how the page works. <button class="btn small ghost" id="clearSamples" type="button" style="margin-top:8px">Remove sample medicines</button></p>`:'';
-  const mine=myMeds();$('medList').innerHTML=mine.length?[...mine].sort((a,b)=>a.name.localeCompare(b.name)).map(m=>{const dl=daysLeft(m);
+  const mine=myMeds();
+  const pairs=who().interactions,names=mine.map(m=>m.name).sort().join('|'),stale=pairs&&pairs.key!==names;
+  $('allBox').innerHTML=who().kind!=='pet'&&mine.length>1?`<button class="btn" id="checkAll" type="button" style="width:100%;margin-bottom:14px;min-height:68px">Check all ${mine.length} medicines together</button>${pairs&&!stale?`<p class="note" style="margin-top:-4px">Last checked ${esc(new Date(pairs.at).toLocaleDateString())}: ${pairs.pairs.length?`<strong>${pairs.pairs.length} thing${pairs.pairs.length>1?'s':''} to ask the pharmacist about.</strong>`:'no clashes found on the labels.'}</p>`:stale?'<p class="note warn" style="margin-top:-4px">The medicine list changed since the last check. Please check again.</p>':''}`:'';
+  $('medList').innerHTML=mine.length?[...mine].sort((a,b)=>a.name.localeCompare(b.name)).map(m=>{const dl=daysLeft(m);
     return`<div class="med">${pill(m)}<div><div class="n">${esc(m.name)} ${esc(m.strength||'')}${m.sample?' <small class="low" style="background:var(--soft)">Sample</small>':''}</div>
     <div class="d">${esc(m.amount||'')}${(m.times||[]).length?(m.amount?' · ':'')+esc(m.times.map(fmtTime).join(', ')):' · no times set'}</div>
     ${m.purpose?`<div class="d">For ${esc(m.purpose)}</div>`:''}
@@ -496,7 +500,36 @@ async function openInfo(id,force){const m=meds.find(x=>x.id===id);if(!m)return;i
   }catch(err){if(infoFor===id)$('infoBody').innerHTML=`<p class="note warn">${err?.code==='rate_limited'?'This is busy right now. Please try again in a minute.':err?.code==='not_granted'?'Looking things up was not allowed.':'That didn’t work this time. Please try again.'}</p>`}}
 function closeInfo(){$('info').classList.remove('open');infoFor=null;document.body.style.overflow=''}
 $('infoClose').onclick=closeInfo;
-$('infoBody').addEventListener('click',e=>{if(e.target.id==='infoAgain'&&infoFor)openInfo(infoFor,true)});
+$('infoBody').addEventListener('click',e=>{if(e.target.id==='allAgain'){const mine=myMeds();runAll(who(),mine,mine.map(m=>m.name).sort().join('|'));return}if(e.target.id==='infoAgain'&&infoFor)openInfo(infoFor,true)});
+
+/* ---------- all medicines together ---------- */
+const ALL_PROMPT=list=>`A person takes all of these medicines: ${JSON.stringify(list)}.
+Check every pair against the official US FDA drug labels (search openFDA, DailyMed or fda.gov) for drug interactions, and for doubled-up ingredients (two medicines with the same active ingredient).
+Return ONLY JSON:
+{"pairs":[{"a":"medicine name","b":"other medicine name","level":"serious"|"caution","what":"one plain sentence on what could happen","ask":"one plain sentence on what to ask the pharmacist"}],
+ "sources":[{"title":"...","url":"https://..."}]}
+Include only interactions or duplicates stated on the labels. "serious" means the label says avoid or contraindicated. Use [] for pairs if none. Never give dosing advice.`;
+function allHTML(r){const P=[...(r.pairs||[])],src=(r.sources||[]).filter(x=>/^https:\/\//.test(x?.url||''));
+  return`<p class="note warn"><strong>Show this to your pharmacist.</strong> Claude made this summary from the FDA labels. It can miss things and is not a full check.</p>
+  <h3>Medicines checked</h3><p>${esc(r.meds.join(', '))}</p>
+  ${P.length?P.sort((x,y)=>(x.level==='serious'?0:1)-(y.level==='serious'?0:1)).map(x=>`<div class="${x.level==='serious'?'warnbox':'note'}" style="margin:12px 0"><p style="margin:0 0 6px;font-weight:700;font-size:1.1rem">${esc(x.a)} + ${esc(x.b)}${x.level==='serious'?' · Serious':''}</p><p style="margin:0 0 6px">${esc(x.what)}</p><p style="margin:0"><strong>Ask:</strong> ${esc(x.ask)}</p></div>`).join('')
+   :'<h3>No clashes found on the labels</h3><p>Your pharmacist can still do a full check.</p>'}
+  ${src.length?`<h3>Where this came from</h3><ul>${src.map(x=>`<li><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title||x.url)}</a></li>`).join('')}</ul>`:''}
+  <p style="font-size:.85rem;color:var(--soft)">Checked ${esc(new Date(r.at).toLocaleDateString())}.</p>`}
+$('allBox').addEventListener('click',e=>{if(!e.target.closest('#checkAll'))return;
+  const w=who(),mine=myMeds(),key=mine.map(m=>m.name).sort().join('|');infoFor='all';
+  $('infoTitle').textContent='All medicines for '+w.name;$('info').classList.add('open');document.body.style.overflow='hidden';
+  if(w.interactions&&w.interactions.key===key){$('infoBody').innerHTML=allHTML(w.interactions)+'<button class="btn ghost small" id="allAgain" type="button">Check again</button>';return}
+  runAll(w,mine,key)});
+async function runAll(w,mine,key){
+  if(!sample){$('infoBody').innerHTML='<p class="note warn">Checking is not available here. Please ask your pharmacist.</p>';return}
+  $('infoBody').innerHTML='<div class="read"><div class="spin" aria-hidden="true"></div><div role="status">Checking every pair of medicines against the FDA labels… this can take a minute or two.</div></div>';
+  try{const r=await sample.json(ALL_PROMPT(mine.map(m=>[m.name,m.strength].filter(Boolean).join(' '))),{webSearch:true,modelTier:'complex'});
+    if(infoFor!=='all')return;
+    const res={at:Date.now(),key,meds:mine.map(m=>m.name),pairs:(Array.isArray(r?.pairs)?r.pairs:[]).slice(0,20),sources:(r?.sources||[]).slice(0,6)};
+    $('infoBody').innerHTML=allHTML(res);
+    if(w.id!=='p-default')try{await putProf({...w,interactions:res})}catch(e){}
+  }catch(err){if(infoFor==='all')$('infoBody').innerHTML=`<p class="note warn">${err?.code==='rate_limited'?'This is busy right now. Please try again in a minute.':'That didn’t work this time. Please try again.'}</p>`}}
 
 /* ---------- weekly chart ---------- */
 function weekDays(){const d=new Date();return[...Array(7)].map((_,i)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+i))}
