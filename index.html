@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Medication helper</title>
 <meta name="claude:search" content="A large-print medication helper for older adults. The Today screen groups doses into morning, afternoon, evening and bedtime, each with a coloured pill picture and a big button to mark it taken. Medicines can be added by taking a photo of the bottle or box, which is read into a simple form to check and save, or typed in by hand. A weekly chart with checkboxes can be saved and printed for the fridge. Also known as a pill tracker or medicine schedule.">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#1f45c9">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Medicines">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
 <style>
@@ -146,7 +153,7 @@ table.chart{border-collapse:collapse;width:100%;font-size:.85rem}
 #infoBody a{color:var(--blue)}
 footer{font-size:.8rem;color:var(--soft);margin-top:34px}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
-@media print{nav,.noprint,#size{display:none}header{background:none;color:#000}body{padding:0}}
+@media print{nav,.noprint,#size,#who,#banner,#toast,footer,header{display:none}body{padding:0;background:#fff;color:#000}.chart th,.chart td{border-color:#444}.cb{border-color:#000}}
 </style>
 </head>
 <body>
@@ -265,6 +272,7 @@ const mins=t=>{const[h,m]=t.split(':').map(Number);return h*60+m};
 const LS='medhelper-v1';
 
 let db=null,sample=null,local=false;
+const FREE=!window.claude;   // opened as a normal web page: everything stays on this device, no Claude account
 let meds=[],profiles=[],cur=null,day={taken:{}},today=dayKey(new Date()),editing=null;
 
 /* ---------- pill pictures ---------- */
@@ -459,6 +467,12 @@ $('photo').addEventListener('change',async()=>{const file=$('photo').files[0];if
   openSheet(null,[]);
   $('readBox').innerHTML=`<div class="read"><img alt="Your photo" src="${img.url}"><div class="spin" aria-hidden="true"></div><div role="status">Reading the label… this takes a few seconds.</div></div>`;
   const st=()=>$('readBox').querySelector('[role=status]'),nospin=()=>$('readBox').querySelector('.spin')?.remove();
+  if(FREE){try{st().textContent='Reading the label on this device… this can take up to 30 seconds the first time.';
+      const r=await readLabelOnDevice(img.blob);if(!$('sheet').classList.contains('open'))return;
+      const keep=$('readBox').innerHTML;openSheet(r.map,r.flags);$('readBox').innerHTML=keep;nospin();
+      st().innerHTML=r.found?`<strong>Here is what I could read.</strong> Phone text reading makes mistakes, so please check every yellow box against the label, then press Save.`
+        :'I could not read much from that photo. Try again in good light with the label flat, or type the details.'}
+    catch(e){nospin();st().textContent='The label could not be read on this device. Please type the details from the label.'}return}
   if(!sample){nospin();st().textContent='Photo reading is not available here. Please type the details from the label.';return}
   try{const r=await sample.json(PROMPT,{images:[img.blob],modelTier:'complex'});
     if(!$('sheet').classList.contains('open'))return;
@@ -494,6 +508,7 @@ function infoHTML(m,i){const L=a=>Array.isArray(a)&&a.length?'<ul>'+a.map(x=>`<l
 async function openInfo(id,force){const m=meds.find(x=>x.id===id);if(!m)return;infoFor=id;
   $('infoTitle').textContent=m.name;$('info').classList.add('open');document.body.style.overflow='hidden';
   if(m.info&&!force){$('infoBody').innerHTML=infoHTML(m,m.info);return}
+  if(FREE)return fdaInfo(m);
   if(!sample){$('infoBody').innerHTML='<p class="note warn">Looking up side effects is not available here. Please ask your pharmacist.</p>';return}
   $('infoBody').innerHTML='<div class="read"><div class="spin" aria-hidden="true"></div><div role="status">Looking up the FDA label… this can take up to a minute.</div></div>';
   const others=myMeds().filter(x=>x.id!==id).map(x=>x.name);
@@ -508,6 +523,93 @@ function closeInfo(){$('info').classList.remove('open');infoFor=null;document.bo
 $('infoClose').onclick=closeInfo;
 $('infoBody').addEventListener('click',e=>{if(e.target.id==='allAgain'){const mine=myMeds();runAll(who(),mine,mine.map(m=>m.name).sort().join('|'));return}if(e.target.id==='infoAgain'&&infoFor)openInfo(infoFor,true)});
 
+/* ---------- free mode: read the label on this device ---------- */
+const TESS='https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js';
+function loadScript(src){return new Promise((res,rej)=>{if(window.Tesseract)return res();const sc=document.createElement('script');sc.src=src;sc.onload=res;sc.onerror=rej;document.head.append(sc)})}
+async function readLabelOnDevice(blob){await loadScript(TESS);
+  const {data}=await Tesseract.recognize(blob,'eng');const text=(data.text||'').replace(/[|]/g,'I');
+  const r=parseLabel(text);
+  if(!r.map.name||r.guessedName){const n=await fdaNameFrom(text).catch(()=>null);if(n){r.map.name=n;r.found=true}}
+  return r}
+const WORDN={one:1,two:2,three:3,four:4,half:.5,'1/2':.5};
+function parseLabel(text){
+  const lines=text.split(/\n+/).map(l=>l.replace(/\s+/g,' ').trim()).filter(l=>l.length>1),all=lines.join(' \n');
+  const m={},g=(re,i=1)=>{const x=all.match(re);return x?x[i].trim():''};
+  const STR=/(\d+(?:\.\d+)?\s?(?:mg|mcg|µg|g|iu|units?|ml|%)(?:\s?\/\s?\d+(?:\.\d+)?\s?(?:mg|ml))?)\b/i;
+  m.strength=g(STR).replace(/[A-Z]+$/,u=>u==='IU'?u:u.toLowerCase());
+  const sl=lines.find(l=>STR.test(l)&&/[a-z]{4,}/i.test(l.replace(STR,'')));
+  let guessed=false;
+  if(sl)m.name=sl.replace(STR,'').replace(/\b(tablets?|tabs?|capsules?|caps?|oral|er|hcl|sodium)\b.*$/i,'').replace(/[^A-Za-z\s-]/g,'').trim();
+  if(!m.name){const bad=/pharm|rx|qty|quant|refill|\bdr\b|doctor|take|give|use|date|exp|discard|store|keep|warning|caution|phone|street|ave|road/i;
+    const l=lines.find(x=>/^[A-Za-z][A-Za-z\s-]{3,30}$/.test(x)&&!bad.test(x));if(l){m.name=l;guessed=true}}
+  if(m.name)m.name=m.name.toLowerCase().replace(/\b[a-z]/g,c=>c.toUpperCase());
+  const dir=all.match(/\b((?:take|give|use|chew|place|inhale|apply|instill)\b[\s\S]{5,160}?)(?:\.|\n(?=[A-Z]{3,})|$)/i);
+  m.directions=dir?dir[1].replace(/\s*\n\s*/g,' ').trim():'';
+  const d=(m.directions||all).toLowerCase();
+  const am=d.match(/\b(\d+(?:\.\d+)?|one|two|three|four|half|1\/2)\s+(tablets?|capsules?|softgels?|pills?|chewables?|puffs?|drops?|tabs?|caps?)\b/);
+  if(am){const n=WORDN[am[1]]??Number(am[1]);m.amount=`${am[1]} ${am[2]}`;m.perDose=n||1}
+  const T={1:['08:00'],2:['08:00','18:00'],3:['08:00','12:00','18:00'],4:['08:00','12:00','18:00','21:00']};
+  let times=[];
+  if(/four times|4 times|every 6 hours|qid/.test(d))times=T[4];
+  else if(/three times|3 times|every 8 hours|tid/.test(d))times=T[3];
+  else if(/twice|two times|2 times|every 12 hours|bid/.test(d))times=T[2];
+  else if(/bedtime|at night|nightly/.test(d))times=['21:00'];
+  else if(/every evening|each evening|in the evening/.test(d))times=['18:00'];
+  else if(/once|daily|every day|each day|every morning|in the morning/.test(d))times=T[1];
+  m.times=times;
+  m.food=/with (food|meals?|a meal)/.test(d)?'Take with food':/empty stomach|before (breakfast|meals?)/.test(d)?'Take on an empty stomach':'';
+  const q=g(/\b(?:qty|quantity|qt[yv])\b\s*[:#.]?\s*(\d{1,4})/i);if(q)m.quantity=Number(q);
+  const rf=all.match(/\brefills?\b[^0-9a-z]{0,12}(\d{1,2}|no|none)/i);if(rf)m.refills=/\d/.test(rf[1])?Number(rf[1]):0;else if(/\bno refills?\b/i.test(all))m.refills=0;
+  m.rx=g(/\brx\s*(?:no\.?|number|#)?\s*[:#]?\s*([A-Z0-9-]{5,})/i);
+  m.prescriber=g(/\b(?:[Dd][Rr]\.?|[Pp]rescriber|[Dd]octor)\s*[:.]?\s*([A-Z][A-Za-z.'-]+(?:\s[A-Z][A-Za-z.'-]+){0,2})/);
+  const found=!!(m.name||m.strength||m.directions);
+  return{map:m,found,guessedName:guessed,flags:['name','strength','amount','times','food','directions','quantity','perdose','refills','prescriber','rx']}}
+
+/* ---------- free mode: openFDA ---------- */
+const FDA='https://api.fda.gov/drug/label.json';
+const fdaCache=new Map();
+async function fdaLabel(name){const n=String(name||'').toLowerCase().replace(/\(.*?\)/g,' ').replace(/[^a-z0-9\s-]/g,' ').trim();if(!n)return null;
+  if(fdaCache.has(n))return fdaCache.get(n);
+  const q=encodeURIComponent(`"${n}"`),tries=[`openfda.generic_name:${q}`,`openfda.brand_name:${q}`,`openfda.substance_name:${q}`];
+  const first=n.split(/\s+/)[0];if(first!==n&&first.length>3)tries.push(`openfda.generic_name:${encodeURIComponent(first)}+openfda.brand_name:${encodeURIComponent(first)}`);
+  for(const t of tries){const r=await fetch(`${FDA}?search=${t}&limit=1`);if(r.status===404)continue;if(!r.ok)throw new Error('fda '+r.status);
+    const j=await r.json();const lab=j.results?.[0];if(lab){fdaCache.set(n,lab);return lab}}
+  fdaCache.set(n,null);return null}
+async function fdaNameFrom(text){const words=[...new Set((text.match(/[A-Za-z]{5,}/g)||[]).map(w=>w.toLowerCase()))]
+   .filter(w=>!/^(tablet|tablets|capsule|capsules|pharmacy|refills|quantity|daily|morning|evening|bedtime|doctor|before|after|mouth|times|every|hours|patient|discard|caution|warning|federal|transfer|prescription|generic|street|avenue|store|other|water|empty|stomach|breakfast|meals)$/.test(w)).slice(0,10);
+  for(const w of words){const lab=await fdaLabel(w).catch(()=>null);const g=lab?.openfda?.generic_name?.[0]||lab?.openfda?.brand_name?.[0];
+    if(g&&(g.toLowerCase().includes(w)||(lab.openfda.brand_name||[]).some(b=>b.toLowerCase()===w)))return w.replace(/^./,c=>c.toUpperCase())}
+  return null}
+const SECTIONS=[['boxed_warning','Most important warning',true],['do_not_use','Do not use if',false],['stop_use','Stop and call a doctor if',false],['adverse_reactions','Side effects',true],['warnings_and_cautions','Warnings',false],['warnings','Warnings',false],['drug_interactions','Interactions with other medicines',false],['ask_doctor_or_pharmacist','Ask a doctor or pharmacist first if you take',false]];
+const labText=(lab,k)=>(lab?.[k]||[]).join(' ').replace(/\s+/g,' ').trim();
+const namesOf=lab=>[...(lab?.openfda?.generic_name||[]),...(lab?.openfda?.brand_name||[]),...(lab?.openfda?.substance_name||[])].flatMap(x=>x.toLowerCase().split(/\s+and\s+|,\s*/)).map(x=>x.trim()).filter(x=>x.length>3);
+const sentencesWith=(txt,words)=>txt.split(/(?<=[.;])\s+/).filter(sn=>words.some(w=>new RegExp('\\b'+w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\b','i').test(sn))).slice(0,3);
+async function fdaInfo(m){$('infoBody').innerHTML='<div class="read"><div class="spin" aria-hidden="true"></div><div role="status">Looking up the FDA label…</div></div>';
+  try{const lab=await fdaLabel(m.name);if(infoFor!==m.id)return;
+    if(!lab){$('infoBody').innerHTML='<p class="note warn">No FDA label was found for this name. Check it is spelled like on the bottle, or ask your pharmacist.</p>';return}
+    const others=[];for(const o of myMeds().filter(x=>x.id!==m.id)){const ol=await fdaLabel(o.name).catch(()=>null);const ws=[o.name.toLowerCase(),...namesOf(ol)];
+      const hit=[...sentencesWith(labText(lab,'drug_interactions'),ws),...sentencesWith(labText(lab,'warnings')+' '+labText(lab,'warnings_and_cautions'),ws)];if(hit.length)others.push([o.name,hit[0]])}
+    if(infoFor!==m.id)return;
+    const sec=SECTIONS.filter(([k])=>labText(lab,k)).filter(([k],i,a)=>!(k==='warnings'&&a.some(x=>x[0]==='warnings_and_cautions')));
+    $('infoBody').innerHTML=`<p class="note warn"><strong>Check with your pharmacist or doctor</strong> before changing anything. This is the official FDA label text from openFDA.</p>
+    <p>Label for: <strong>${esc((lab.openfda?.brand_name||[])[0]||'')}${lab.openfda?.generic_name?' ('+esc(lab.openfda.generic_name[0].toLowerCase())+')':''}</strong></p>
+    <h3>With your other medicines</h3>${others.length?others.map(([n,t])=>`<div class="warnbox" style="margin-bottom:10px"><strong>${esc(n)}</strong><p style="margin:6px 0 0">${esc(t)}</p></div>`).join(''):'<p>None of your other medicines are named on this label. Your pharmacist can still check.</p>'}
+    ${sec.map(([k,h,open])=>{const t=labText(lab,k);return`<details ${open?'open':''} style="margin-top:14px;border:3px solid var(--line);border-radius:14px;padding:4px 14px"><summary style="min-height:56px;display:flex;align-items:center;font-weight:700;cursor:pointer">${h}</summary><p style="white-space:pre-line">${esc(t.length>6000?t.slice(0,6000)+'…':t)}</p></details>`}).join('')}
+    <p style="font-size:.85rem;color:var(--soft)">Source: openFDA drug label${lab.effective_time?', dated '+esc(lab.effective_time.replace(/(\d{4})(\d\d)(\d\d)/,'$1-$2-$3')):''}.</p>`}
+  catch(e){if(infoFor===m.id)$('infoBody').innerHTML='<p class="note warn">Could not reach openFDA. Check the internet connection and try again.</p>'}}
+async function fdaAll(w,mine,key){$('infoBody').innerHTML='<div class="read"><div class="spin" aria-hidden="true"></div><div role="status">Checking every pair against the FDA labels…</div></div>';
+  try{const labs=[];for(const m of mine)labs.push([m,await fdaLabel(m.name).catch(()=>null)]);if(infoFor!=='all')return;
+    const pairs=[],missing=labs.filter(([,l])=>!l).map(([m])=>m.name);
+    for(let i=0;i<labs.length;i++)for(let j=i+1;j<labs.length;j++){const[a,la]=labs[i],[b,lb]=labs[j];
+      const na=[a.name.toLowerCase(),...namesOf(la)],nb=[b.name.toLowerCase(),...namesOf(lb)];
+      if(la&&lb&&(la.openfda?.generic_name||[]).some(x=>(lb.openfda?.generic_name||[]).includes(x))){pairs.push({a:a.name,b:b.name,level:'serious',what:'These seem to contain the same medicine, which could mean taking a double dose.',ask:`Should I be taking both ${a.name} and ${b.name}?`});continue}
+      const hits=[...sentencesWith(labText(la,'drug_interactions')+' '+labText(la,'warnings')+' '+labText(la,'warnings_and_cautions')+' '+labText(la,'contraindications'),nb),...sentencesWith(labText(lb,'drug_interactions')+' '+labText(lb,'warnings')+' '+labText(lb,'warnings_and_cautions')+' '+labText(lb,'contraindications'),na)];
+      if(hits.length){const t=hits[0].slice(0,400);pairs.push({a:a.name,b:b.name,level:/contraindicat|do not (use|take)|avoid|fatal|serious/i.test(hits.join(' '))?'serious':'caution',what:'The label says: “'+t+'”',ask:`Is it safe for me to take ${a.name} and ${b.name} together?`})}}
+    const res={at:Date.now(),key,meds:mine.map(m=>m.name),pairs,sources:[{title:'openFDA drug labels',url:'https://open.fda.gov/apis/drug/label/'}],how:'This compares the official FDA label text from openFDA. It only finds medicines named on the labels, not whole groups of medicines.'};
+    $('infoBody').innerHTML=(missing.length?`<p class="note warn">No FDA label was found for: ${esc(missing.join(', '))}. Those were not checked.</p>`:'')+allHTML(res);
+    if(w.id!=='p-default')try{await putProf({...w,interactions:res})}catch(e){}}
+  catch(e){if(infoFor==='all')$('infoBody').innerHTML='<p class="note warn">Could not reach openFDA. Check the internet connection and try again.</p>'}}
+
 /* ---------- all medicines together ---------- */
 const ALL_PROMPT=list=>`A person takes all of these medicines: ${JSON.stringify(list)}.
 Check every pair against the official US FDA drug labels (search openFDA, DailyMed or fda.gov) for drug interactions, and for doubled-up ingredients (two medicines with the same active ingredient).
@@ -516,7 +618,7 @@ Return ONLY JSON:
  "sources":[{"title":"...","url":"https://..."}]}
 Include only interactions or duplicates stated on the labels. "serious" means the label says avoid or contraindicated. Use [] for pairs if none. Never give dosing advice.`;
 function allHTML(r){const P=[...(r.pairs||[])],src=(r.sources||[]).filter(x=>/^https:\/\//.test(x?.url||''));
-  return`<p class="note warn"><strong>Show this to your pharmacist.</strong> Claude made this summary from the FDA labels. It can miss things and is not a full check.</p>
+  return`<p class="note warn"><strong>Show this to your pharmacist.</strong> ${r.how||'Claude made this summary from the FDA labels.'} It can miss things and is not a full check.</p>
   <h3>Medicines checked</h3><p>${esc(r.meds.join(', '))}</p>
   ${P.length?P.sort((x,y)=>(x.level==='serious'?0:1)-(y.level==='serious'?0:1)).map(x=>`<div class="${x.level==='serious'?'warnbox':'note'}" style="margin:12px 0"><p style="margin:0 0 6px;font-weight:700;font-size:1.1rem">${esc(x.a)} + ${esc(x.b)}${x.level==='serious'?' · Serious':''}</p><p style="margin:0 0 6px">${esc(x.what)}</p><p style="margin:0"><strong>Ask:</strong> ${esc(x.ask)}</p></div>`).join('')
    :'<h3>No clashes found on the labels</h3><p>Your pharmacist can still do a full check.</p>'}
@@ -528,6 +630,7 @@ $('allBox').addEventListener('click',e=>{if(!e.target.closest('#checkAll'))retur
   if(w.interactions&&w.interactions.key===key){$('infoBody').innerHTML=allHTML(w.interactions)+'<button class="btn ghost small" id="allAgain" type="button">Check again</button>';return}
   runAll(w,mine,key)});
 async function runAll(w,mine,key){
+  if(FREE)return fdaAll(w,mine,key);
   if(!sample){$('infoBody').innerHTML='<p class="note warn">Checking is not available here. Please ask your pharmacist.</p>';return}
   $('infoBody').innerHTML='<div class="read"><div class="spin" aria-hidden="true"></div><div role="status">Checking every pair of medicines against the FDA labels… this can take a minute or two.</div></div>';
   try{const r=await sample.json(ALL_PROMPT(mine.map(m=>[m.name,m.strength].filter(Boolean).join(' '))),{webSearch:true,modelTier:'complex'});
@@ -537,14 +640,17 @@ async function runAll(w,mine,key){
     if(w.id!=='p-default')try{await putProf({...w,interactions:res})}catch(e){}
   }catch(err){if(infoFor==='all')$('infoBody').innerHTML=`<p class="note warn">${err?.code==='rate_limited'?'This is busy right now. Please try again in a minute.':'That didn’t work this time. Please try again.'}</p>`}}
 
+/* ---------- saving files ---------- */
+async function saveFile(filename,data,type){const dl=FREE?null:await window.claude?.use?.('downloads').catch(()=>null);
+  if(dl){await dl.save({filename,data});return}
+  const u=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=u;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),5000)}
+
 /* ---------- backup & restore ---------- */
 async function allDays(){if(local){try{return JSON.parse(localStorage.getItem(LS)||'{}').days||{}}catch(e){return{}}}
   const s=await db.collection('days').get();const o={};s.docs.forEach(d=>o[d.id]=d.data());return o}
 $('backup').onclick=async()=>{const msg=$('bkMsg');msg.textContent='Preparing…';
   try{const data={app:'medication-helper',version:1,savedAt:new Date().toISOString(),profiles,meds,days:await allDays()};
-    const dl=await window.claude?.use?.('downloads').catch(()=>null);
-    if(!dl){msg.textContent='Saving files is not available here.';return}
-    await dl.save({filename:'medicine-backup-'+today+'.json',data:JSON.stringify(data,null,1)});
+    await saveFile('medicine-backup-'+today+'.json',JSON.stringify(data,null,1),'application/json');
     msg.textContent=`Backup saved: ${profiles.length} people and pets, ${meds.length} medicines, ${Object.keys(data.days).length} days of ticks.`}
   catch(e){msg.textContent='The backup was not saved. Please try again.'}};
 let pendingRestore=null;
@@ -574,6 +680,7 @@ function chartHTML(forPrint){const days=weekDays(),list=slotsToday();
     return head+`<tr><td><strong>${esc(fmtTime(s.t))}</strong><br>${esc(s.m.name)}${s.m.amount?'<br><small>'+esc(s.m.amount)+'</small>':''}</td>${days.map((d,i)=>`<td><span class="cb${!forPrint&&i===0&&day.taken[s.key]?' x':''}"></span></td>`).join('')}</tr>`}).join('')}</tbody></table>`}
 function renderChart(){$('chartBox').innerHTML=chartHTML(false)}
 $('saveChart').onclick=async()=>{const msg=$('chartMsg');msg.className='status';
+  if(FREE){window.print();return}
   const page=`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Medicine chart</title><style>body{font:16px/1.4 Arial,sans-serif;margin:24px;color:#000}h1{font-size:28px;margin:0 0 4px}table{border-collapse:collapse;width:100%}th,td{border:2px solid #444;padding:10px;text-align:center;font-size:16px}th:first-child,td:first-child{text-align:left}th[colspan]{background:#eee;font-size:18px}.cb{display:inline-block;width:30px;height:30px;border:2px solid #000;border-radius:4px}@page{size:landscape;margin:12mm}</style></head><body><h1>Medicines for ${esc(who().name)} this week</h1><p>Tick each box after you take the dose.</p>${chartHTML(true)}<p style="font-size:13px;margin-top:16px">Follow the directions from your doctor or pharmacist.</p><script>window.onload=()=>window.print()<\/script></body></html>`;
   const dl=await window.claude?.use?.('downloads').catch(()=>null);
   if(!dl){msg.textContent='Saving is not available here. You can print this page from your browser menu instead.';return}
@@ -584,12 +691,19 @@ function render(){renderWho();renderToday();renderMeds();renderChart()}
 
 /* ---------- start ---------- */
 tick();show();
+if(FREE){$('saveChart').textContent='Print chart';document.querySelector('#v-chart p.noprint').textContent='Tick each box after you take the dose. Print a paper copy for the fridge.';
+  if('serviceWorker' in navigator&&/^https:|^http:\/\/localhost/.test(location.href))navigator.serviceWorker.register('sw.js').catch(()=>{})}
 (async()=>{
   const c=window.claude;
   const timer=setTimeout(()=>banner('Still connecting… your list will appear in a moment.'),10000);
   db=c?await c.use('db').catch(()=>null):null;
   sample=c?await c.use('sample').catch(()=>null):null;
-  if(!db){clearTimeout(timer);local=true;banner('Saving on this device only. Sign in to share the list between your phone, tablet and computer.',true);loadLocal();render();return}
+  if(!db){clearTimeout(timer);local=true;
+    if(FREE){banner('Everything is saved on this device. To move it to another phone or tablet, use Save a backup under My medicines.');
+      try{navigator.storage?.persist?.()}catch(e){}
+      if(!localStorage.getItem(LS)){profiles=[['p-him','Him','person'],['p-her','Her','person'],['p-dog1','Dog 1','pet'],['p-dog2','Dog 2','pet']].map(([id,name,kind],i)=>({id,name,kind,colour:i,order:i}));saveLocal()}}
+    else banner('Saving on this device only. Sign in to share the list between your phone, tablet and computer.',true);
+    loadLocal();render();return}
   db.collection('profiles').onSnapshot(s=>{profiles=s.docs.map(d=>({id:d.id,...d.data()}));render()},()=>{});
   db.collection('meds').onSnapshot(s=>{clearTimeout(timer);if(!s.metadata.fromCache)banner('');
       meds=s.docs.map(d=>({id:d.id,...d.data()}));render()},
