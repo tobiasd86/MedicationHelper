@@ -187,6 +187,13 @@ footer{font-size:.8rem;color:var(--soft);margin-top:34px}
     <p class="hint" style="color:var(--soft);font-size:.9rem;margin-top:-4px">Change a name and it saves by itself.</p>
     <div id="profList"></div>
     <button class="btn ghost" id="addProf" type="button">Add a person or pet</button>
+    <section id="keyBox" hidden>
+    <h2 style="margin-top:34px">Better photo reading (optional)</h2>
+    <p style="font-size:.9rem;margin-top:-4px">Photos are read on this device for free. For more accurate reading, paste a Claude key from <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>. Each photo costs a few cents, paid by whoever owns the key. The key stays on this device and is not included in backups.</p>
+    <div class="f"><label for="keyIn">Claude key</label><input id="keyIn" type="password" autocomplete="off" placeholder="sk-ant-…"></div>
+    <div class="row"><button class="btn" id="keySave" type="button">Save key</button><button class="btn ghost" id="keyDel" type="button" hidden>Remove key</button></div>
+    <p id="keyState" style="font-size:.9rem"></p>
+    </section>
     <h2 style="margin-top:34px">Backup</h2>
     <p style="font-size:.9rem;margin-top:-4px">Save a copy of every person, medicine and tick to keep somewhere safe.</p>
     <div class="row"><button class="btn" id="backup" type="button">Save a backup</button>
@@ -467,14 +474,15 @@ $('photo').addEventListener('change',async()=>{const file=$('photo').files[0];if
   openSheet(null,[]);
   $('readBox').innerHTML=`<div class="read"><img alt="Your photo" src="${img.url}"><div class="spin" aria-hidden="true"></div><div role="status">Reading the label… this takes a few seconds.</div></div>`;
   const st=()=>$('readBox').querySelector('[role=status]'),nospin=()=>$('readBox').querySelector('.spin')?.remove();
-  if(FREE){try{st().textContent='Reading the label on this device… this can take up to 30 seconds the first time.';
+  const onDevice=async()=>{try{st().textContent='Reading the label on this device… this can take up to 30 seconds the first time.';
       const r=await readLabelOnDevice(img.blob);if(!$('sheet').classList.contains('open'))return;
       const keep=$('readBox').innerHTML;openSheet(r.map,r.flags);$('readBox').innerHTML=keep;nospin();
       st().innerHTML=r.found?`<strong>Here is what I could read.</strong> Phone text reading makes mistakes, so please check every yellow box against the label, then press Save.`
         :'I could not read much from that photo. Try again in good light with the label flat, or type the details.'}
-    catch(e){nospin();st().textContent='The label could not be read on this device. Please type the details from the label.'}return}
-  if(!sample){nospin();st().textContent='Photo reading is not available here. Please type the details from the label.';return}
-  try{const r=await sample.json(PROMPT,{images:[img.blob],modelTier:'complex'});
+    catch(e){nospin();st().textContent='The label could not be read on this device. Please type the details from the label.'}};
+  if(FREE&&!apiKey())return onDevice();
+  if(!FREE&&!sample){nospin();st().textContent='Photo reading is not available here. Please type the details from the label.';return}
+  try{const r=FREE?await keyRead(img.blob):await sample.json(PROMPT,{images:[img.blob],modelTier:'complex'});
     if(!$('sheet').classList.contains('open'))return;
     if(!r||r.readable===false){nospin();st().textContent=(r?.message||'I could not read a medicine label in that photo.')+' You can try again or type it in.';return}
     const map={name:r.name,strength:r.strength,amount:r.amount,perDose:r.per_dose,directions:r.directions,food:r.food,purpose:r.purpose,prescriber:r.prescriber,pharmacy:r.pharmacy,rx:r.rx_number,quantity:r.quantity,refills:r.refills,colour:r.colour,shape:r.shape,times:Array.isArray(r.suggested_times)?r.suggested_times.filter(t=>/^\d\d:\d\d$/.test(t)).slice(0,6):[]};
@@ -482,7 +490,8 @@ $('photo').addEventListener('change',async()=>{const file=$('photo').files[0];if
     const flags=[...new Set(['times',...un,...['name','strength','amount'].filter(k=>!map[k])])];
     const keep=$('readBox').innerHTML;openSheet(map,flags);$('readBox').innerHTML=keep;nospin();
     st().innerHTML=`<strong>Here is what I read.</strong> Please compare the yellow boxes with the label, then press Save. The times are a suggestion from the directions.${r.message?'<br>'+esc(r.message):''}`;
-  }catch(err){nospin();if(st())st().textContent=err?.code==='not_granted'?'Photo reading was not allowed. Please type the details from the label.':err?.code==='rate_limited'?'Photo reading is busy right now. Please wait a minute, or type the details.':'The label could not be read this time. Please try again or type the details.'}
+  }catch(err){if(FREE){if(err?.status===401)toast('The Claude key was not accepted. Reading on this device instead.');return onDevice()}
+    nospin();if(st())st().textContent=err?.code==='not_granted'?'Photo reading was not allowed. Please type the details from the label.':err?.code==='rate_limited'?'Photo reading is busy right now. Please wait a minute, or type the details.':'The label could not be read this time. Please try again or type the details.'}
 });
 
 /* ---------- side effects (FDA label, summarised) ---------- */
@@ -564,6 +573,26 @@ function parseLabel(text){
   m.prescriber=g(/\b(?:[Dd][Rr]\.?|[Pp]rescriber|[Dd]octor)\s*[:.]?\s*([A-Z][A-Za-z.'-]+(?:\s[A-Z][A-Za-z.'-]+){0,2})/);
   const found=!!(m.name||m.strength||m.directions);
   return{map:m,found,guessedName:guessed,flags:['name','strength','amount','times','food','directions','quantity','perdose','refills','prescriber','rx']}}
+
+/* ---------- free mode: optional Claude key for photo reading ---------- */
+const KEY='medhelper-claude-key';
+function apiKey(){try{return localStorage.getItem(KEY)||''}catch(e){return''}}
+let sdk=null;
+async function keyRead(blob){
+  sdk=sdk||(await import('https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.17.0/+esm')).default;
+  // The key belongs to the person using this device and never leaves it except to Anthropic.
+  const client=new sdk({apiKey:apiKey(),dangerouslyAllowBrowser:true});
+  const data=await new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(String(fr.result).split(',')[1]);fr.onerror=rej;fr.readAsDataURL(blob)});
+  const resp=await client.beta.messages.create({model:'claude-opus-5-5',max_tokens:16000,output_config:{effort:'low'},
+    betas:['server-side-fallback-2026-07-01'],fallbacks:'default',
+    messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:blob.type||'image/jpeg',data}},{type:'text',text:PROMPT}]}]});
+  if(resp.stop_reason==='refusal')throw new Error('refused');
+  const text=resp.content.filter(b=>b.type==='text').map(b=>b.text).join('');
+  const j=text.slice(text.indexOf('{'),text.lastIndexOf('}')+1);return JSON.parse(j)}
+function renderKey(){const has=!!apiKey();$('keyState').textContent=has?'A Claude key is saved on this device. Photos are read by Claude.':'No key saved. Photos are read on this device.';$('keyDel').hidden=!has}
+$('keySave').onclick=()=>{const v=$('keyIn').value.trim();if(!/^sk-ant-/.test(v)){$('keyState').textContent='That does not look like a Claude key. It starts with sk-ant-.';return}
+  try{localStorage.setItem(KEY,v)}catch(e){}$('keyIn').value='';renderKey();toast('Claude key saved on this device.')};
+$('keyDel').onclick=()=>{try{localStorage.removeItem(KEY)}catch(e){}renderKey();toast('Claude key removed.')};
 
 /* ---------- free mode: openFDA ---------- */
 const FDA='https://api.fda.gov/drug/label.json';
@@ -691,7 +720,7 @@ function render(){renderWho();renderToday();renderMeds();renderChart()}
 
 /* ---------- start ---------- */
 tick();show();
-if(FREE){$('saveChart').textContent='Print chart';document.querySelector('#v-chart p.noprint').textContent='Tick each box after you take the dose. Print a paper copy for the fridge.';
+if(FREE){$('keyBox').hidden=false;renderKey();$('saveChart').textContent='Print chart';document.querySelector('#v-chart p.noprint').textContent='Tick each box after you take the dose. Print a paper copy for the fridge.';
   if('serviceWorker' in navigator&&/^https:|^http:\/\/localhost/.test(location.href))navigator.serviceWorker.register('sw.js').catch(()=>{})}
 (async()=>{
   const c=window.claude;
