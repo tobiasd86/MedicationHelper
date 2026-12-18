@@ -129,6 +129,14 @@ table.chart{border-collapse:collapse;width:100%;font-size:.85rem}
 .chart th:first-child,.chart td:first-child{text-align:left}
 .cb{display:inline-block;width:28px;height:28px;border:2px solid var(--ink);border-radius:6px}
 .cb.x{background:var(--ok);border-color:var(--ok)}
+#who{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;padding:12px 16px 0}
+#who button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:64px;border-radius:16px;border:3px solid var(--line);background:var(--bg);font-weight:700;font-size:1rem;padding:6px 10px;line-height:1.1}
+#who button svg{width:28px;height:28px;flex:none}
+#who button[aria-pressed=true]{background:var(--band);border-color:var(--band);color:#fff}
+#who button[aria-pressed=true]::after{content:"✓"}
+.prof{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,10em) auto;gap:8px;align-items:center;margin-bottom:10px}
+.prof input,.prof select{min-height:60px;font-size:1.05rem;padding:8px 12px;border:3px solid var(--line);border-radius:14px;background:var(--bg);width:100%}
+@media(max-width:600px){.prof{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.prof button{grid-column:1/-1}}
 footer{font-size:.8rem;color:var(--soft);margin-top:34px}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
 @media print{nav,.noprint,#size{display:none}header{background:none;color:#000}body{padding:0}}
@@ -136,10 +144,11 @@ footer{font-size:.8rem;color:var(--soft);margin-top:34px}
 </head>
 <body>
 <header><div class="wrap top">
-  <div><h1>My medicines</h1><div id="date"></div></div>
+  <div><h1 id="title">My medicines</h1><div id="date"></div></div>
   <button id="size" type="button" aria-pressed="false" aria-label="Make text bigger"><b>A</b>A<br><small>Text size</small></button>
 </div></header>
 
+<div id="who" class="wrap" role="group" aria-label="Whose medicines"></div>
 <main class="wrap">
   <div id="banner"></div>
 
@@ -158,6 +167,11 @@ footer{font-size:.8rem;color:var(--soft);margin-top:34px}
     <h2>My medicines</h2>
     <div id="sampleBox"></div>
     <div id="medList"></div>
+
+    <h2 style="margin-top:34px">People and pets</h2>
+    <p class="hint" style="color:var(--soft);font-size:.9rem;margin-top:-4px">Change a name and it saves by itself.</p>
+    <div id="profList"></div>
+    <button class="btn ghost" id="addProf" type="button">Add a person or pet</button>
   </section>
 
   <section id="v-chart" hidden>
@@ -232,7 +246,7 @@ const mins=t=>{const[h,m]=t.split(':').map(Number);return h*60+m};
 const LS='medhelper-v1';
 
 let db=null,sample=null,local=false;
-let meds=[],day={taken:{}},today=dayKey(new Date()),editing=null;
+let meds=[],profiles=[],cur=null,day={taken:{}},today=dayKey(new Date()),editing=null;
 
 /* ---------- pill pictures ---------- */
 const COLOURS={white:['#ffffff','#9aa3b2'],yellow:['#ffd84a','#b08d00'],orange:['#ff9a3c','#b35a00'],pink:['#ff9ec4','#c0497a'],red:['#e5484d','#8f1d21'],blue:['#4f8cff','#1f45c9'],green:['#4fbf7a','#1d7a46'],brown:['#a87545','#5e3c1d'],purple:['#9a6cf0','#5a33a8']};
@@ -261,8 +275,8 @@ function tick(){const d=new Date();$('date').textContent=d.toLocaleDateString([]
 setInterval(tick,30000);
 
 /* ---------- storage: shared db, or this device only ---------- */
-function loadLocal(){try{const s=JSON.parse(localStorage.getItem(LS)||'{}');meds=s.meds||[];day=(s.days||{})[today]||{taken:{}}}catch(e){}}
-function saveLocal(){try{const s=JSON.parse(localStorage.getItem(LS)||'{}');s.meds=meds;s.days=s.days||{};s.days[today]=day;localStorage.setItem(LS,JSON.stringify(s))}catch(e){}}
+function loadLocal(){try{const s=JSON.parse(localStorage.getItem(LS)||'{}');meds=s.meds||[];profiles=s.profiles||[];day=(s.days||{})[today]||{taken:{}}}catch(e){}}
+function saveLocal(){try{const s=JSON.parse(localStorage.getItem(LS)||'{}');s.meds=meds;s.profiles=profiles;s.days=s.days||{};s.days[today]=day;localStorage.setItem(LS,JSON.stringify(s))}catch(e){}}
 function banner(html,warn){$('banner').innerHTML=html?`<p class="note${warn?' warn':''}">${html}</p>`:''}
 let unDay=null;
 function subDay(){if(local){loadLocal();render();return}
@@ -274,13 +288,39 @@ async function putMed(m){const {id,...body}=m;
 async function dropMed(id){if(local){meds=meds.filter(m=>m.id!==id);saveLocal();render();return}await db.doc('meds/'+id).delete()}
 async function putDay(){if(local){saveLocal();render();return}await db.doc('days/'+today).set({date:today,taken:day.taken})}
 
+/* ---------- profiles ---------- */
+const PCOL=['#1f45c9','#a8245e','#17703f','#8a4b00','#5a33a8','#0f6b78'];
+const PERSON='<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="14" cy="9" r="5"/><path d="M4 25c1-6 5-9 10-9s9 3 10 9"/></svg>';
+const PAW='<svg viewBox="0 0 28 28" fill="currentColor"><ellipse cx="14" cy="19" rx="6.5" ry="5.5"/><circle cx="6" cy="12" r="2.8"/><circle cx="11" cy="6.5" r="2.8"/><circle cx="17" cy="6.5" r="2.8"/><circle cx="22" cy="12" r="2.8"/></svg>';
+try{cur=localStorage.getItem('medhelper-who')}catch(e){}
+const sortedProfiles=()=>[...profiles].sort((a,b)=>(a.order??99)-(b.order??99)||a.name.localeCompare(b.name));
+function who(){return profiles.find(p=>p.id===cur)||sortedProfiles()[0]||{id:'p-default',name:'Me',kind:'person',colour:0}}
+const ownerOf=m=>m.profileId||sortedProfiles()[0]?.id||'p-default';
+function myMeds(){const id=who().id;return meds.filter(m=>ownerOf(m)===id)}
+function renderWho(){const w=who(),list=sortedProfiles();
+  document.documentElement.style.setProperty('--band',PCOL[w.colour%PCOL.length]||PCOL[0]);
+  $('title').textContent=list.length>1?'Medicines for '+w.name:'My medicines';
+  $('who').hidden=list.length<2;
+  $('who').innerHTML=list.map(p=>`<button type="button" data-who="${esc(p.id)}" aria-pressed="${p.id===w.id}" style="--band:${PCOL[p.colour%PCOL.length]}">${p.kind==='pet'?PAW:PERSON}${esc(p.name)}</button>`).join('');
+  const pl=$('profList');if(pl&&!pl.contains(document.activeElement))pl.innerHTML=list.map(p=>`<div class="prof"><input aria-label="Name" data-pn="${esc(p.id)}" value="${esc(p.name)}"><select aria-label="Person or pet" data-pk="${esc(p.id)}"><option value="person"${p.kind!=='pet'?' selected':''}>Person</option><option value="pet"${p.kind==='pet'?' selected':''}>Pet</option></select><button class="btn ghost small" type="button" data-pdel="${esc(p.id)}">Remove</button></div>`).join('')}
+$('who').onclick=e=>{const b=e.target.closest('[data-who]');if(!b)return;cur=b.dataset.who;try{localStorage.setItem('medhelper-who',cur)}catch(err){}render();toast('Now showing medicines for '+who().name+'.')};
+async function putProf(p){const {id,...body}=p;if(local){const i=profiles.findIndex(x=>x.id===id);i<0?profiles.push(p):profiles[i]=p;saveLocal();render();return}await db.doc('profiles/'+id).set(body)}
+$('profList').addEventListener('change',async e=>{const id=e.target.dataset.pn||e.target.dataset.pk;const p=profiles.find(x=>x.id===id);if(!p)return;
+  const q={...p};if(e.target.dataset.pn){const v=e.target.value.trim();if(!v)return;q.name=v}else q.kind=e.target.value;
+  try{await putProf(q);toast('Saved.')}catch(err){banner('That did not save. Please try again.',true)}});
+$('profList').addEventListener('click',async e=>{const b=e.target.closest('[data-pdel]');if(!b)return;const p=profiles.find(x=>x.id===b.dataset.pdel);
+  if(meds.some(m=>ownerOf(m)===p.id)){toast(`${p.name} still has medicines. Remove those first.`);return}
+  try{if(local){profiles=profiles.filter(x=>x.id!==p.id);saveLocal();render()}else await db.doc('profiles/'+p.id).delete();toast(`Removed ${p.name}.`)}catch(err){banner('That did not remove. Please try again.',true)}});
+$('addProf').onclick=async()=>{const n=profiles.length;const p={id:'p'+Date.now().toString(36),name:'New person',kind:'person',colour:n%PCOL.length,order:n};
+  try{await putProf(p);setTimeout(()=>{const i=document.querySelector(`[data-pn="${p.id}"]`);i?.focus();i?.select()},300)}catch(err){banner('That did not save. Please try again.',true)}};
+
 /* ---------- Today ---------- */
 const PERIODS=[['Morning',0,'sun'],['Afternoon',12*60,'sun'],['Evening',17*60,'dusk'],['Bedtime',21*60,'moon']];
 const ICON={sun:'<svg viewBox="0 0 34 34" fill="none" stroke="#e0a400" stroke-width="3" stroke-linecap="round"><circle cx="17" cy="17" r="7" fill="#ffcf3f"/><path d="M17 2v5M17 27v5M2 17h5M27 17h5M6.4 6.4l3.5 3.5M24.1 24.1l3.5 3.5M6.4 27.6l3.5-3.5M24.1 9.9l3.5-3.5"/></svg>',
  dusk:'<svg viewBox="0 0 34 34" fill="none" stroke="#e06a2c" stroke-width="3" stroke-linecap="round"><path d="M8 24a9 9 0 0 1 18 0z" fill="#ff9a3c"/><path d="M3 28h28M17 6v5M6 13l3 3M28 13l-3 3"/></svg>',
  moon:'<svg viewBox="0 0 34 34"><path d="M24 23A11 11 0 0 1 14 6a12 12 0 1 0 15 15 11 11 0 0 1-5 2z" fill="#8aa6ff" stroke="#1f45c9" stroke-width="2.5" stroke-linejoin="round"/></svg>'};
 const CHECK='<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="16" cy="16" r="13"/><path d="M10 16.5l4 4 8-9"/></svg>';
-function slotsToday(){const out=[];meds.filter(m=>m.active!==false).forEach(m=>(m.times||[]).forEach(t=>out.push({m,t,key:m.id+'@'+t})));return out.sort((a,b)=>a.t.localeCompare(b.t)||a.m.name.localeCompare(b.m.name))}
+function slotsToday(){const out=[];myMeds().filter(m=>m.active!==false).forEach(m=>(m.times||[]).forEach(t=>out.push({m,t,key:m.id+'@'+t})));return out.sort((a,b)=>a.t.localeCompare(b.t)||a.m.name.localeCompare(b.m.name))}
 function stateOf(s,now){if(day.taken[s.key])return'done';const d=mins(s.t)-now;if(d<=30&&d>=-180)return'due';if(d<-180)return'late';return'later'}
 function howTo(m){return[m.amount,m.strength,m.food].filter(Boolean).join(' · ')}
 function periodOf(t){const x=mins(t);let p=PERIODS[0];for(const q of PERIODS)if(x>=q[1])p=q;return p}
@@ -314,16 +354,16 @@ $('toastUndo').onclick=async()=>{if(!lastKey||busy)return;busy=true;try{await ma
 /* ---------- Medicines list ---------- */
 function daysLeft(m){const per=(m.perDose||1)*((m.times||[]).length||1);return typeof m.quantity==='number'?Math.floor(m.quantity/per):null}
 function renderMeds(){
-  const smp=meds.filter(m=>m.sample);
+  const smp=myMeds().filter(m=>m.sample);
   $('sampleBox').innerHTML=smp.length?`<p class="note">${smp.length} sample medicine${smp.length>1?'s are':' is'} here so you can see how the page works. <button class="btn small ghost" id="clearSamples" type="button" style="margin-top:8px">Remove sample medicines</button></p>`:'';
-  $('medList').innerHTML=meds.length?[...meds].sort((a,b)=>a.name.localeCompare(b.name)).map(m=>{const dl=daysLeft(m);
+  const mine=myMeds();$('medList').innerHTML=mine.length?[...mine].sort((a,b)=>a.name.localeCompare(b.name)).map(m=>{const dl=daysLeft(m);
     return`<div class="med">${pill(m)}<div><div class="n">${esc(m.name)} ${esc(m.strength||'')}${m.sample?' <small class="low" style="background:var(--soft)">Sample</small>':''}</div>
     <div class="d">${esc(m.amount||'')}${(m.times||[]).length?(m.amount?' · ':'')+esc(m.times.map(fmtTime).join(', ')):' · no times set'}</div>
     ${m.purpose?`<div class="d">For ${esc(m.purpose)}</div>`:''}
     ${dl!==null&&dl<=7?`<span class="low">About ${dl} day${dl===1?'':'s'} left · time to refill</span>`:''}</div>
     <button class="btn small" data-edit="${esc(m.id)}">Change</button></div>`}).join(''):`<div class="empty">No medicines yet. Take a photo of a label or type one in.</div>`}
 $('sampleBox').addEventListener('click',async e=>{if(!e.target.closest('#clearSamples'))return;e.target.disabled=true;
-  try{for(const m of meds.filter(x=>x.sample))await dropMed(m.id);toast('Sample medicines removed.')}catch(err){banner('Could not remove the samples. Please try again.',true)}});
+  try{for(const m of myMeds().filter(x=>x.sample))await dropMed(m.id);toast('Sample medicines removed.')}catch(err){banner('Could not remove the samples. Please try again.',true)}});
 $('medList').addEventListener('click',e=>{const b=e.target.closest('[data-edit]');if(b)openSheet(meds.find(m=>m.id===b.dataset.edit))});
 
 /* ---------- edit sheet ---------- */
@@ -343,7 +383,7 @@ function openSheet(m,flags){editing=m?.id||null;$('formMsg').textContent='';
   look={colour:COLOURS[m?.colour]?m.colour:'white',shape:SHAPES.includes(m?.shape)?m.shape:'round'};drawLook();
   document.querySelectorAll('.f').forEach(f=>f.classList.toggle('check',!!flags&&flags.includes(f.id.slice(2))));
   $('more').open=!!flags&&['directions','quantity','perdose','refills','prescriber','pharmacy','rx'].some(k=>flags.includes(k));
-  $('delMed').hidden=!editing;$('sheetTitle').textContent=editing?'Change medicine':'New medicine';
+  $('delMed').hidden=!editing;$('sheetTitle').textContent=(editing?'Change medicine':'New medicine')+' for '+who().name;
   if(!flags)$('readBox').innerHTML='';
   $('sheet').classList.add('open');$('sheet').scrollTop=0;document.body.style.overflow='hidden'}
 function closeSheet(){$('sheet').classList.remove('open');$('readBox').innerHTML='';$('photo').value='';document.body.style.overflow=''}
@@ -353,7 +393,7 @@ const num=v=>v===''||v==null?null:Number(v);
 $('medForm').addEventListener('submit',async e=>{e.preventDefault();
   const times=[...document.querySelectorAll('.chip[aria-pressed=true]')].map(c=>c.dataset.t).concat([$('m-t1').value,$('m-t2').value].filter(Boolean));
   const old=meds.find(m=>m.id===editing)||{};
-  const m={...old,id:editing||('m'+Date.now().toString(36)+Math.random().toString(36).slice(2,6)),
+  const m={profileId:who().id,...old,id:editing||('m'+Date.now().toString(36)+Math.random().toString(36).slice(2,6)),
     name:$('m-name').value.trim(),strength:$('m-strength').value.trim(),amount:$('m-amount').value.trim(),times:[...new Set(times)].sort(),
     directions:$('m-directions').value.trim(),food:$('m-food').value,purpose:$('m-purpose').value.trim(),prescriber:$('m-prescriber').value.trim(),
     pharmacy:$('m-pharmacy').value.trim(),rx:$('m-rx').value.trim(),quantity:num($('m-quantity').value),perDose:num($('m-perdose').value)||1,refills:num($('m-refills').value),
@@ -418,13 +458,13 @@ function chartHTML(forPrint){const days=weekDays(),list=slotsToday();
     return head+`<tr><td><strong>${esc(fmtTime(s.t))}</strong><br>${esc(s.m.name)}${s.m.amount?'<br><small>'+esc(s.m.amount)+'</small>':''}</td>${days.map((d,i)=>`<td><span class="cb${!forPrint&&i===0&&day.taken[s.key]?' x':''}"></span></td>`).join('')}</tr>`}).join('')}</tbody></table>`}
 function renderChart(){$('chartBox').innerHTML=chartHTML(false)}
 $('saveChart').onclick=async()=>{const msg=$('chartMsg');msg.className='status';
-  const page=`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Medicine chart</title><style>body{font:16px/1.4 Arial,sans-serif;margin:24px;color:#000}h1{font-size:28px;margin:0 0 4px}table{border-collapse:collapse;width:100%}th,td{border:2px solid #444;padding:10px;text-align:center;font-size:16px}th:first-child,td:first-child{text-align:left}th[colspan]{background:#eee;font-size:18px}.cb{display:inline-block;width:30px;height:30px;border:2px solid #000;border-radius:4px}@page{size:landscape;margin:12mm}</style></head><body><h1>My medicines this week</h1><p>Tick each box after you take the dose.</p>${chartHTML(true)}<p style="font-size:13px;margin-top:16px">Follow the directions from your doctor or pharmacist.</p><script>window.onload=()=>window.print()<\/script></body></html>`;
+  const page=`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Medicine chart</title><style>body{font:16px/1.4 Arial,sans-serif;margin:24px;color:#000}h1{font-size:28px;margin:0 0 4px}table{border-collapse:collapse;width:100%}th,td{border:2px solid #444;padding:10px;text-align:center;font-size:16px}th:first-child,td:first-child{text-align:left}th[colspan]{background:#eee;font-size:18px}.cb{display:inline-block;width:30px;height:30px;border:2px solid #000;border-radius:4px}@page{size:landscape;margin:12mm}</style></head><body><h1>Medicines for ${esc(who().name)} this week</h1><p>Tick each box after you take the dose.</p>${chartHTML(true)}<p style="font-size:13px;margin-top:16px">Follow the directions from your doctor or pharmacist.</p><script>window.onload=()=>window.print()<\/script></body></html>`;
   const dl=await window.claude?.use?.('downloads').catch(()=>null);
   if(!dl){msg.textContent='Saving is not available here. You can print this page from your browser menu instead.';return}
   try{await dl.save({filename:'medicine-chart-'+today+'.html',data:page});msg.className='status';msg.textContent='Saved. Open the file and it will offer to print.'}
   catch(e){msg.textContent='The chart was not saved.'}};
 
-function render(){renderToday();renderMeds();renderChart()}
+function render(){renderWho();renderToday();renderMeds();renderChart()}
 
 /* ---------- start ---------- */
 tick();show();
@@ -434,6 +474,7 @@ tick();show();
   db=c?await c.use('db').catch(()=>null):null;
   sample=c?await c.use('sample').catch(()=>null):null;
   if(!db){clearTimeout(timer);local=true;banner('Saving on this device only. Sign in to share the list between your phone, tablet and computer.',true);loadLocal();render();return}
+  db.collection('profiles').onSnapshot(s=>{profiles=s.docs.map(d=>({id:d.id,...d.data()}));render()},()=>{});
   db.collection('meds').onSnapshot(s=>{clearTimeout(timer);if(!s.metadata.fromCache)banner('');
       meds=s.docs.map(d=>({id:d.id,...d.data()}));render()},
     ()=>{clearTimeout(timer);banner('Your medicine list could not be loaded. Please reopen the page later.',true)});
