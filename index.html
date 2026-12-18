@@ -78,7 +78,7 @@ h2{font-size:1.4rem;margin:8px 0 12px;line-height:1.15}
 .med{border:3px solid var(--line);border-radius:18px;padding:14px;margin-bottom:12px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:14px;align-items:center}
 .med .n{font-weight:700;font-size:1.15rem}
 .med .d{color:var(--soft);font-size:.9rem}
-@media(max-width:600px){.med>button{grid-column:1/-1;width:100%}}
+@media(max-width:600px){.med>.row{grid-column:1/-1}}
 .low{display:inline-block;background:var(--warn);color:#fff;border-radius:8px;padding:3px 10px;font-size:.85rem;font-weight:700;margin-top:6px}
 /* edit sheet */
 #sheet{position:fixed;inset:0;background:var(--bg);display:none;z-index:10;overflow:auto}
@@ -137,6 +137,13 @@ table.chart{border-collapse:collapse;width:100%;font-size:.85rem}
 .prof{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,10em) auto;gap:8px;align-items:center;margin-bottom:10px}
 .prof input,.prof select{min-height:60px;font-size:1.05rem;padding:8px 12px;border:3px solid var(--line);border-radius:14px;background:var(--bg);width:100%}
 @media(max-width:600px){.prof{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.prof button{grid-column:1/-1}}
+#info{position:fixed;inset:0;background:var(--bg);display:none;z-index:12;overflow:auto}
+#info.open{display:block}
+#infoBody{padding:16px 16px 60px}
+#infoBody h3{font-size:1.2rem;margin:22px 0 8px}
+#infoBody ul{padding-left:1.2em;margin:0}#infoBody li{margin-bottom:6px}
+#infoBody .warnbox{border:3px solid var(--warn);border-radius:16px;padding:12px 16px}
+#infoBody a{color:var(--blue)}
 footer{font-size:.8rem;color:var(--soft);margin-top:34px}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
 @media print{nav,.noprint,#size{display:none}header{background:none;color:#000}body{padding:0}}
@@ -227,6 +234,11 @@ footer{font-size:.8rem;color:var(--soft);margin-top:34px}
       <button class="btn" type="submit" id="saveMed">Save medicine</button>
     </div><p id="formMsg" class="status miss wrap" style="margin:6px auto 0"></p></div>
   </form>
+</div>
+
+<div id="info" role="dialog" aria-modal="true" aria-labelledby="infoTitle">
+  <div class="sheettop"><h2 id="infoTitle">Side effects</h2><button class="btn small" type="button" id="infoClose">Close</button></div>
+  <div id="infoBody" class="wrap"></div>
 </div>
 
 <div id="ask" role="alertdialog" aria-modal="true" aria-labelledby="askText">
@@ -361,10 +373,10 @@ function renderMeds(){
     <div class="d">${esc(m.amount||'')}${(m.times||[]).length?(m.amount?' · ':'')+esc(m.times.map(fmtTime).join(', ')):' · no times set'}</div>
     ${m.purpose?`<div class="d">For ${esc(m.purpose)}</div>`:''}
     ${dl!==null&&dl<=7?`<span class="low">About ${dl} day${dl===1?'':'s'} left · time to refill</span>`:''}</div>
-    <button class="btn small" data-edit="${esc(m.id)}">Change</button></div>`}).join(''):`<div class="empty">No medicines yet. Take a photo of a label or type one in.</div>`}
+    <div class="row" style="flex-direction:column;align-items:stretch"><button class="btn small" data-edit="${esc(m.id)}">Change</button>${who().kind!=='pet'?`<button class="btn small ghost" data-info="${esc(m.id)}">Side effects</button>`:''}</div></div>`}).join(''):`<div class="empty">No medicines yet. Take a photo of a label or type one in.</div>`}
 $('sampleBox').addEventListener('click',async e=>{if(!e.target.closest('#clearSamples'))return;e.target.disabled=true;
   try{for(const m of myMeds().filter(x=>x.sample))await dropMed(m.id);toast('Sample medicines removed.')}catch(err){banner('Could not remove the samples. Please try again.',true)}});
-$('medList').addEventListener('click',e=>{const b=e.target.closest('[data-edit]');if(b)openSheet(meds.find(m=>m.id===b.dataset.edit))});
+$('medList').addEventListener('click',e=>{const i=e.target.closest('[data-info]');if(i)openInfo(i.dataset.info);const b=e.target.closest('[data-edit]');if(b)openSheet(meds.find(m=>m.id===b.dataset.edit))});
 
 /* ---------- edit sheet ---------- */
 const PRESETS=[['08:00','Morning'],['12:00','Midday'],['18:00','Evening'],['21:00','Bedtime']];
@@ -398,6 +410,7 @@ $('medForm').addEventListener('submit',async e=>{e.preventDefault();
     directions:$('m-directions').value.trim(),food:$('m-food').value,purpose:$('m-purpose').value.trim(),prescriber:$('m-prescriber').value.trim(),
     pharmacy:$('m-pharmacy').value.trim(),rx:$('m-rx').value.trim(),quantity:num($('m-quantity').value),perDose:num($('m-perdose').value)||1,refills:num($('m-refills').value),
     colour:look.colour,shape:look.shape,active:true,updatedAt:Date.now()};
+  if(old.info&&(old.name!==m.name||old.strength!==m.strength))delete m.info;
   if(!m.name){$('formMsg').textContent='Please type the medicine name at the top.';$('m-name').focus();return}
   $('saveMed').disabled=true;
   try{await putMed(m);closeSheet();toast(`Saved ${m.name}.`)}catch(err){$('formMsg').textContent=err?.code==='invalid_argument'?'You can look at this list but not change it. Ask the page owner to make you a Contributor.':'That did not save. Please try again.'}
@@ -405,7 +418,7 @@ $('medForm').addEventListener('submit',async e=>{e.preventDefault();
 $('delMed').onclick=()=>{const m=meds.find(x=>x.id===editing);$('askText').textContent=`Remove ${m?.name||'this medicine'} from your list?`;$('ask').classList.add('open');$('askNo').focus()};
 $('askNo').onclick=()=>$('ask').classList.remove('open');
 $('askYes').onclick=async()=>{$('ask').classList.remove('open');const n=meds.find(x=>x.id===editing)?.name;try{await dropMed(editing);closeSheet();toast(`Removed ${n||'the medicine'}.`)}catch(e){$('formMsg').textContent='That did not remove. Please try again.'}};
-addEventListener('keydown',e=>{if(e.key==='Escape'){if($('ask').classList.contains('open'))$('ask').classList.remove('open');else if($('sheet').classList.contains('open'))closeSheet()}});
+addEventListener('keydown',e=>{if(e.key==='Escape'){if($('ask').classList.contains('open'))$('ask').classList.remove('open');else if($('info').classList.contains('open'))closeInfo();else if($('sheet').classList.contains('open'))closeSheet()}});
 
 /* ---------- photo reading ---------- */
 function shrink(file){return new Promise((res,rej)=>{const img=new Image(),u=URL.createObjectURL(file);
@@ -447,6 +460,43 @@ $('photo').addEventListener('change',async()=>{const file=$('photo').files[0];if
     st().innerHTML=`<strong>Here is what I read.</strong> Please compare the yellow boxes with the label, then press Save. The times are a suggestion from the directions.${r.message?'<br>'+esc(r.message):''}`;
   }catch(err){nospin();if(st())st().textContent=err?.code==='not_granted'?'Photo reading was not allowed. Please type the details from the label.':err?.code==='rate_limited'?'Photo reading is busy right now. Please wait a minute, or type the details.':'The label could not be read this time. Please try again or type the details.'}
 });
+
+/* ---------- side effects (FDA label, summarised) ---------- */
+const INFO_PROMPT=(m,others)=>`Look up the official US FDA drug label for ${m.name}${m.strength?' '+m.strength:''} (search openFDA, DailyMed or fda.gov). Summarise it in very plain words for an older adult, large-print reading.
+Return ONLY JSON:
+{"found": true|false,
+ "common": up to 6 common side effects, short phrases,
+ "serious": up to 6 signs that mean "call your doctor or 911 right away", short phrases,
+ "interactions": for each of these other medicines the person takes that has a known interaction on the label, one short plain sentence naming it: ${JSON.stringify(others)}; [] if none are listed,
+ "other_warnings": up to 4 short label warnings worth knowing (e.g. alcohol, grapefruit, dizziness when standing),
+ "sources": [{"title": "...", "url": "https://..."}] of the FDA label pages you used}
+Only include what the label says. Never give dosing advice.`;
+let infoFor=null;
+function infoHTML(m,i){const L=a=>Array.isArray(a)&&a.length?'<ul>'+a.map(x=>`<li>${esc(x)}</li>`).join('')+'</ul>':'<p>Nothing listed.</p>';
+  const src=(i.sources||[]).filter(x=>/^https:\/\//.test(x?.url||''));
+  return`<p class="note warn"><strong>Check with your pharmacist or doctor</strong> before changing anything. This is a short summary of the FDA label, made by Claude, and can miss things.</p>
+  <h3>Call your doctor right away if you notice</h3><div class="warnbox">${L(i.serious)}</div>
+  <h3>Common side effects</h3>${L(i.common)}
+  <h3>With your other medicines</h3>${L(i.interactions)}
+  <h3>Good to know</h3>${L(i.other_warnings)}
+  ${src.length?`<h3>Where this came from</h3><ul>${src.map(x=>`<li><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title||x.url)}</a></li>`).join('')}</ul>`:''}
+  <p style="font-size:.85rem;color:var(--soft)">Looked up ${esc(new Date(i.at).toLocaleDateString())}. <button class="btn ghost small" id="infoAgain" type="button">Look it up again</button></p>`}
+async function openInfo(id,force){const m=meds.find(x=>x.id===id);if(!m)return;infoFor=id;
+  $('infoTitle').textContent=m.name;$('info').classList.add('open');document.body.style.overflow='hidden';
+  if(m.info&&!force){$('infoBody').innerHTML=infoHTML(m,m.info);return}
+  if(!sample){$('infoBody').innerHTML='<p class="note warn">Looking up side effects is not available here. Please ask your pharmacist.</p>';return}
+  $('infoBody').innerHTML='<div class="read"><div class="spin" aria-hidden="true"></div><div role="status">Looking up the FDA label… this can take up to a minute.</div></div>';
+  const others=myMeds().filter(x=>x.id!==id).map(x=>x.name);
+  try{const r=await sample.json(INFO_PROMPT(m,others),{webSearch:true,modelTier:'default'});
+    if(infoFor!==id)return;
+    if(!r||r.found===false){$('infoBody').innerHTML='<p class="note warn">I couldn’t find the FDA label for this medicine. Check the name is spelled like on the bottle, or ask your pharmacist.</p>';return}
+    const info={at:Date.now(),common:r.common||[],serious:r.serious||[],interactions:r.interactions||[],other_warnings:r.other_warnings||[],sources:(r.sources||[]).slice(0,4)};
+    $('infoBody').innerHTML=infoHTML(m,info);
+    try{await putMed({...meds.find(x=>x.id===id),info})}catch(e){}
+  }catch(err){if(infoFor===id)$('infoBody').innerHTML=`<p class="note warn">${err?.code==='rate_limited'?'This is busy right now. Please try again in a minute.':err?.code==='not_granted'?'Looking things up was not allowed.':'That didn’t work this time. Please try again.'}</p>`}}
+function closeInfo(){$('info').classList.remove('open');infoFor=null;document.body.style.overflow=''}
+$('infoClose').onclick=closeInfo;
+$('infoBody').addEventListener('click',e=>{if(e.target.id==='infoAgain'&&infoFor)openInfo(infoFor,true)});
 
 /* ---------- weekly chart ---------- */
 function weekDays(){const d=new Date();return[...Array(7)].map((_,i)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+i))}
