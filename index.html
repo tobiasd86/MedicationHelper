@@ -180,6 +180,12 @@ footer{font-size:.8rem;color:var(--soft);margin-top:34px}
     <p class="hint" style="color:var(--soft);font-size:.9rem;margin-top:-4px">Change a name and it saves by itself.</p>
     <div id="profList"></div>
     <button class="btn ghost" id="addProf" type="button">Add a person or pet</button>
+    <h2 style="margin-top:34px">Backup</h2>
+    <p style="font-size:.9rem;margin-top:-4px">Save a copy of every person, medicine and tick to keep somewhere safe.</p>
+    <div class="row"><button class="btn" id="backup" type="button">Save a backup</button>
+      <input type="file" id="restoreFile" accept=".json,application/json" style="position:absolute;width:1px;height:1px;opacity:0">
+      <label class="btn ghost" for="restoreFile" style="cursor:pointer">Restore from a backup</label></div>
+    <p id="bkMsg" class="status" style="font-size:.9rem"></p>
   </section>
 
   <section id="v-chart" hidden>
@@ -419,9 +425,9 @@ $('medForm').addEventListener('submit',async e=>{e.preventDefault();
   $('saveMed').disabled=true;
   try{await putMed(m);closeSheet();toast(`Saved ${m.name}.`)}catch(err){$('formMsg').textContent=err?.code==='invalid_argument'?'You can look at this list but not change it. Ask the page owner to make you a Contributor.':'That did not save. Please try again.'}
   finally{$('saveMed').disabled=false}});
-$('delMed').onclick=()=>{const m=meds.find(x=>x.id===editing);$('askText').textContent=`Remove ${m?.name||'this medicine'} from your list?`;$('ask').classList.add('open');$('askNo').focus()};
-$('askNo').onclick=()=>$('ask').classList.remove('open');
-$('askYes').onclick=async()=>{$('ask').classList.remove('open');const n=meds.find(x=>x.id===editing)?.name;try{await dropMed(editing);closeSheet();toast(`Removed ${n||'the medicine'}.`)}catch(e){$('formMsg').textContent='That did not remove. Please try again.'}};
+$('delMed').onclick=()=>{pendingRestore=null;$('askYes').textContent='Yes, remove';const m=meds.find(x=>x.id===editing);$('askText').textContent=`Remove ${m?.name||'this medicine'} from your list?`;$('ask').classList.add('open');$('askNo').focus()};
+$('askNo').onclick=()=>{$('ask').classList.remove('open');pendingRestore=null};
+$('askYes').onclick=async()=>{$('ask').classList.remove('open');if(pendingRestore){const d=pendingRestore;pendingRestore=null;return doRestore(d)}const n=meds.find(x=>x.id===editing)?.name;try{await dropMed(editing);closeSheet();toast(`Removed ${n||'the medicine'}.`)}catch(e){$('formMsg').textContent='That did not remove. Please try again.'}};
 addEventListener('keydown',e=>{if(e.key==='Escape'){if($('ask').classList.contains('open'))$('ask').classList.remove('open');else if($('info').classList.contains('open'))closeInfo();else if($('sheet').classList.contains('open'))closeSheet()}});
 
 /* ---------- photo reading ---------- */
@@ -530,6 +536,33 @@ async function runAll(w,mine,key){
     $('infoBody').innerHTML=allHTML(res);
     if(w.id!=='p-default')try{await putProf({...w,interactions:res})}catch(e){}
   }catch(err){if(infoFor==='all')$('infoBody').innerHTML=`<p class="note warn">${err?.code==='rate_limited'?'This is busy right now. Please try again in a minute.':'That didn’t work this time. Please try again.'}</p>`}}
+
+/* ---------- backup & restore ---------- */
+async function allDays(){if(local){try{return JSON.parse(localStorage.getItem(LS)||'{}').days||{}}catch(e){return{}}}
+  const s=await db.collection('days').get();const o={};s.docs.forEach(d=>o[d.id]=d.data());return o}
+$('backup').onclick=async()=>{const msg=$('bkMsg');msg.textContent='Preparing…';
+  try{const data={app:'medication-helper',version:1,savedAt:new Date().toISOString(),profiles,meds,days:await allDays()};
+    const dl=await window.claude?.use?.('downloads').catch(()=>null);
+    if(!dl){msg.textContent='Saving files is not available here.';return}
+    await dl.save({filename:'medicine-backup-'+today+'.json',data:JSON.stringify(data,null,1)});
+    msg.textContent=`Backup saved: ${profiles.length} people and pets, ${meds.length} medicines, ${Object.keys(data.days).length} days of ticks.`}
+  catch(e){msg.textContent='The backup was not saved. Please try again.'}};
+let pendingRestore=null;
+$('restoreFile').addEventListener('change',async()=>{const f=$('restoreFile').files[0];$('restoreFile').value='';if(!f)return;
+  try{const d=JSON.parse(await f.text());if(d.app!=='medication-helper'||!Array.isArray(d.meds))throw 0;
+    pendingRestore=d;$('askText').textContent=`Restore the backup from ${new Date(d.savedAt).toLocaleDateString()}? It has ${(d.profiles||[]).length} people and pets and ${d.meds.length} medicines. Matching items here will be replaced with the backup's version. Nothing else is removed.`;
+    $('askYes').textContent='Yes, restore';$('ask').classList.add('open');$('askNo').focus()}
+  catch(e){$('bkMsg').textContent='That file is not a medicine backup.'}});
+async function doRestore(d){const msg=$('bkMsg');msg.textContent='Restoring…';
+  const clean=o=>{const {id,...b}=o;return b},okId=id=>typeof id==='string'&&/^[A-Za-z0-9_.~:@+-]{1,100}$/.test(id);
+  try{if(local){const s=JSON.parse(localStorage.getItem(LS)||'{}');
+      const mergeBy=(a,b)=>{const m=new Map((a||[]).map(x=>[x.id,x]));(b||[]).forEach(x=>okId(x.id)&&m.set(x.id,x));return[...m.values()]};
+      s.profiles=mergeBy(s.profiles,d.profiles);s.meds=mergeBy(s.meds,d.meds);s.days={...(s.days||{}),...(d.days||{})};localStorage.setItem(LS,JSON.stringify(s));loadLocal();render()}
+    else{for(const p of d.profiles||[])if(okId(p.id))await db.doc('profiles/'+p.id).set(clean(p));
+      for(const m of d.meds)if(okId(m.id))await db.doc('meds/'+m.id).set(clean(m));
+      for(const [k,v] of Object.entries(d.days||{}))if(okId(k)&&v&&typeof v==='object')await db.doc('days/'+k).set(v)}
+    msg.textContent='Backup restored.';toast('Backup restored.')}
+  catch(e){msg.textContent='The restore stopped part way. Please try again.'}}
 
 /* ---------- weekly chart ---------- */
 function weekDays(){const d=new Date();return[...Array(7)].map((_,i)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+i))}
