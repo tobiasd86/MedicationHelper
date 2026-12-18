@@ -187,6 +187,11 @@ footer{font-size:.8rem;color:var(--soft);margin-top:34px}
     <p class="hint" style="color:var(--soft);font-size:.9rem;margin-top:-4px">Change a name and it saves by itself.</p>
     <div id="profList"></div>
     <button class="btn ghost" id="addProf" type="button">Add a person or pet</button>
+    <h2 style="margin-top:34px">Reminders on this phone</h2>
+    <p style="font-size:.9rem;margin-top:-4px">Adds an alert to this phone’s calendar at each dose time, every day. It works even when this app is closed.</p>
+    <div id="calNote"></div>
+    <button class="btn" id="calAdd" type="button" style="width:100%;min-height:68px">Add reminders to my calendar</button>
+    <p id="calMsg" style="font-size:.9rem"></p>
     <section id="keyBox" hidden>
     <h2 style="margin-top:34px">Better photo reading (optional)</h2>
     <p style="font-size:.9rem;margin-top:-4px">Photos are read on this device for free. For more accurate reading, paste a Claude key from <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>. Each photo costs a few cents, paid by whoever owns the key. The key stays on this device and is not included in backups.</p>
@@ -669,6 +674,30 @@ async function runAll(w,mine,key){
     if(w.id!=='p-default')try{await putProf({...w,interactions:res})}catch(e){}
   }catch(err){if(infoFor==='all')$('infoBody').innerHTML=`<p class="note warn">${err?.code==='rate_limited'?'This is busy right now. Please try again in a minute.':'That didn’t work this time. Please try again.'}</p>`}}
 
+/* ---------- calendar reminders (.ics) ---------- */
+const CALKEY='medhelper-cal';
+function calSlots(){const by={};for(const s of slotsToday()){(by[s.t]=by[s.t]||[]).push(s.m)}return Object.entries(by).sort()}
+const calSig=()=>who().id+'|'+calSlots().map(([t,ms])=>t+':'+ms.map(m=>m.name+' '+(m.amount||'')).join(',')).join(';');
+function icsText(){const w=who(),d=new Date(),ymd=`${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}`,stamp=new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d+/,'');
+  const e=x=>String(x).replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\r?\n/g,'\\n');
+  const fold=l=>{let o='';while(l.length>74){o+=l.slice(0,74)+'\r\n ';l=l.slice(74)}return o+l};
+  const ev=calSlots().map(([t,ms])=>{const hm=t.replace(':','');const title=(w.kind==='pet'?`${w.name}: `:'')+'Medicine time: '+ms.map(m=>m.name).join(', ');
+    const desc=ms.map(m=>[m.name,m.strength,m.amount,m.food].filter(Boolean).join(' - ')).join('\n')+'\n\nMark it as taken in the Medication helper app.';
+    return['BEGIN:VEVENT',`UID:medhelper-${w.id}-${hm}@medication-helper`,`DTSTAMP:${stamp}`,`DTSTART:${ymd}T${hm}00`,'DURATION:PT15M','RRULE:FREQ=DAILY',
+      `SUMMARY:${e(title)}`,`DESCRIPTION:${e(desc)}`,'BEGIN:VALARM','ACTION:DISPLAY',`DESCRIPTION:${e(title)}`,'TRIGGER:PT0M','END:VALARM','END:VEVENT']});
+  return['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Medication helper//EN','CALSCALE:GREGORIAN','METHOD:PUBLISH',...ev.flat(),'END:VCALENDAR'].map(fold).join('\r\n')+'\r\n'}
+function calSaved(){try{return JSON.parse(localStorage.getItem(CALKEY)||'{}')}catch(e){return{}}}
+function renderCal(){const n=$('calNote');if(!n)return;const saved=calSaved()[who().id],has=calSlots().length;
+  $('calAdd').disabled=!has;$('calAdd').textContent=has?`Add ${who().name}’s reminders to my calendar`:'Add a medicine with a time first';
+  n.innerHTML=saved&&saved!==calSig()?'<p class="note warn"><strong>The medicines or times changed since you added reminders.</strong> In your calendar, delete the old “Medicine time” reminders, then add them again here.</p>':''}
+$('calAdd').onclick=async()=>{const msg=$('calMsg');
+  try{const data=icsText(),name=`medicine-reminders-${who().name.replace(/[^A-Za-z0-9]+/g,'-')}.ics`;
+    if(FREE&&/iPhone|iPad|iPod/.test(navigator.userAgent)){location.href='data:text/calendar;charset=utf-8,'+encodeURIComponent(data)}
+    else await saveFile(name,data,'text/calendar');
+    const c=calSaved();c[who().id]=calSig();try{localStorage.setItem(CALKEY,JSON.stringify(c))}catch(e){}
+    msg.textContent='Open the file and choose Add All, or Add to calendar. If you added reminders before, delete the old ones first so you don’t get two.';renderCal()}
+  catch(e){msg.textContent='The reminders could not be saved. Please try again.'}};
+
 /* ---------- saving files ---------- */
 async function saveFile(filename,data,type){const dl=FREE?null:await window.claude?.use?.('downloads').catch(()=>null);
   if(dl){await dl.save({filename,data});return}
@@ -716,7 +745,7 @@ $('saveChart').onclick=async()=>{const msg=$('chartMsg');msg.className='status';
   try{await dl.save({filename:'medicine-chart-'+today+'.html',data:page});msg.className='status';msg.textContent='Saved. Open the file and it will offer to print.'}
   catch(e){msg.textContent='The chart was not saved.'}};
 
-function render(){renderWho();renderToday();renderMeds();renderChart()}
+function render(){renderWho();renderToday();renderMeds();renderChart();renderCal()}
 
 /* ---------- start ---------- */
 tick();show();
